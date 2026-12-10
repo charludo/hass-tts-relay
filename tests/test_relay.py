@@ -1,3 +1,5 @@
+import asyncio
+
 import aiohttp
 from conftest import BASE_URL, FakeSonos, setup_relay
 from homeassistant.components.assist_pipeline import PipelineEvent, PipelineEventType
@@ -280,6 +282,74 @@ async def test_sonos_ducks_again_after_a_reply_while_another_listens(hass, playe
 
     await run(hass, relay, ev(PipelineEventType.STT_VAD_END), satellite=OTHER_SAT)
     assert sonos.websocket.cancelled == [first_clip, sonos.last_announce_id]
+
+
+async def settle_tasks() -> None:
+    for _ in range(20):
+        await asyncio.sleep(0)
+
+
+async def test_follow_up_duck_waits_for_the_reply_call(hass, players, caplog):
+    sonos = players.sonos[SPEAKER] = FakeSonos()
+    relay = await setup_relay(
+        hass, players, [{"name": "Living room", "satellites": [SAT], "target": SPEAKER}]
+    )
+    await run(hass, relay, ev(PipelineEventType.RUN_START), ev(PipelineEventType.STT_VAD_END))
+    first_clip = sonos.last_announce_id
+
+    # A slow speaker is still answering the reply's clip call when the next command starts.
+    sonos.websocket.answers.clear()
+    relay.handle_event(SAT, tts_end())
+    await settle_tasks()
+    relay.handle_event(SAT, ev(PipelineEventType.RUN_START))
+    await settle_tasks()
+    assert players.urls() == [DUCK, BASE_URL + TTS]
+    sonos.websocket.answers.set()
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert players.urls() == [DUCK, BASE_URL + TTS, DUCK]
+    assert "failed" not in caplog.text
+
+    await run(hass, relay, ev(PipelineEventType.STT_VAD_END))
+    assert sonos.websocket.cancelled == [first_clip, sonos.last_announce_id]
+
+
+async def test_failed_duck_behind_the_reply_leaves_the_reply_playing(hass, players):
+    sonos = players.sonos[SPEAKER] = FakeSonos()
+    relay = await setup_relay(
+        hass, players, [{"name": "Living room", "satellites": [SAT], "target": SPEAKER}]
+    )
+    await run(hass, relay, ev(PipelineEventType.RUN_START), ev(PipelineEventType.STT_VAD_END))
+    first_clip = sonos.last_announce_id
+    sonos.websocket.answers.clear()
+    relay.handle_event(SAT, tts_end())
+    await settle_tasks()
+    relay.handle_event(SAT, ev(PipelineEventType.RUN_START))
+    await settle_tasks()
+    sonos.websocket.fail_next = True
+    sonos.websocket.answers.set()
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    await run(hass, relay, ev(PipelineEventType.STT_VAD_END))
+    assert sonos.websocket.cancelled == [first_clip]
+
+
+async def test_stop_lets_a_loading_duck_clip_finish_before_cancelling(hass, players):
+    sonos = players.sonos[SPEAKER] = FakeSonos()
+    relay = await setup_relay(
+        hass, players, [{"name": "Living room", "satellites": [SAT], "target": SPEAKER}]
+    )
+    sonos.websocket.answers.clear()
+    relay.handle_event(SAT, ev(PipelineEventType.RUN_START))
+    await settle_tasks()
+    stop = hass.async_create_task(
+        hass.services.async_call("tts_relay", "stop", {"entity_id": [SPEAKER]}, blocking=True)
+    )
+    await settle_tasks()
+    assert players.stopped == [[SPEAKER]]
+    assert not stop.done()
+    sonos.websocket.answers.set()
+    await stop
+    assert sonos.websocket.cancelled == [sonos.last_announce_id]
 
 
 async def test_yaml_routes_must_be_distinct(hass):
