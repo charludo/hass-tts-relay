@@ -4,6 +4,7 @@ import asyncio
 import logging
 import time
 from collections.abc import Callable, Coroutine
+from contextlib import AbstractAsyncContextManager, nullcontext
 from dataclasses import dataclass, replace
 from functools import wraps
 from pathlib import Path, PurePosixPath
@@ -92,6 +93,7 @@ class Relay:
         self._intent_output: dict[str, dict[str, Any] | None] = {}
         self._acknowledged: set[str] = set()
         self._ducks: dict[str, asyncio.Task[str | None]] = {}
+        self._locks: dict[str, asyncio.Lock] = {}  # Sonos websocket calls, by target
         self._holds: dict[str, volume.Hold] = {}  # volume ducks, by target
         self._duckers: dict[str, set[str]] = {}
         self._announced: dict[tuple[str, str], float] = {}  # (target, what) -> when
@@ -415,10 +417,11 @@ class Relay:
             return None
         return base.rstrip("/") + url
 
-    def _run(self, coro: Coroutine[Any, Any, None], what: str, target: str) -> None:
+    def _run(self, coro: Coroutine[Any, Any, object], what: str, target: str) -> None:
         self.hass.async_create_background_task(coro, name=f"tts_relay.{what}[{target}]")
 
-    async def announce(self, route: Route, url: str) -> None:
+    async def announce(self, route: Route, url: str) -> str | None:
+        """Return the ID of the Sonos clip this started, if any."""
         data: dict[str, Any] = {
             "entity_id": route.target,
             "announce": True,
@@ -431,9 +434,28 @@ class Relay:
             # Music Assistant plays a chime before announcements by default.
             data["extra"] = {"use_pre_announce": False}
         try:
-            await self.hass.services.async_call("media_player", "play_media", data, blocking=True)
+            async with self._lock(route.target):
+                before = sonos.last_announce_id(self.hass, route.target)
+                await self.hass.services.async_call(
+                    "media_player", "play_media", data, blocking=True
+                )
+                clip_id = sonos.last_announce_id(self.hass, route.target)
+            # Unchanged means the clip didn't start.
+            return clip_id if clip_id != before else None
         except Exception:
             _LOGGER.exception("Playing %s on %s failed", url, route.target)
+            return None
+
+    def _lock(self, target: str) -> AbstractAsyncContextManager[Any]:
+        """One websocket call at a time per Sonos speaker.
+
+        The speaker's websocket answers calls in order and aiohttp refuses a
+        second concurrent receive(), so overlapping clip calls fail and leave
+        the next call reading a stale answer.
+        """
+        if not sonos.is_sonos(self.hass, target):
+            return nullcontext()
+        return self._locks.setdefault(target, asyncio.Lock())
 
     def _is_music_assistant(self, entity_id: str) -> bool:
         entry = er.async_get(self.hass).async_get(entity_id)
@@ -448,11 +470,7 @@ class Relay:
         async def play() -> str | None:
             if previous is not None:
                 await self._cancel(route.target, await previous)
-            before = sonos.last_announce_id(self.hass, route.target)
-            await self.announce(route, url)
-            clip_id = sonos.last_announce_id(self.hass, route.target)
-            # Unchanged means the clip didn't start, so there's nothing of ours to cancel.
-            return clip_id if clip_id != before else None
+            return await self.announce(route, url)
 
         self._ducks[route.target] = self.hass.async_create_background_task(
             play(), name=f"tts_relay.duck[{route.target}]"
@@ -501,8 +519,8 @@ class Relay:
         task = self._ducks.pop(target, None)
         if task is None:
             return
-        # A short command can end before Sonos has started the clip. Waiting keeps
-        # the cancel from overtaking it on the websocket, which takes one call at a time.
+        # A short command can end before Sonos has started the clip. Waiting gets
+        # the clip's ID, so the cancel can't miss it.
         await self._cancel(target, await task)
 
     async def _replace_duck(self, route: Route, url: str, others: bool = False) -> None:
@@ -516,19 +534,23 @@ class Relay:
 
     async def _cancel(self, target: str, clip_id: str | None) -> None:
         if clip_id:
-            await sonos.cancel_clip(self.hass, target, clip_id)
+            async with self._lock(target):
+                await sonos.cancel_clip(self.hass, target, clip_id)
 
     async def stop(self, entity_ids: list[str]) -> None:
+        ducks = {entity_id: self._ducks.pop(entity_id, None) for entity_id in entity_ids}
         for entity_id in entity_ids:
             self._duckers.pop(entity_id, None)
-            if (task := self._ducks.pop(entity_id, None)) is not None:
-                task.cancel()
         await self.hass.services.async_call(
             "media_player", "media_stop", {"entity_id": entity_ids}, blocking=True
         )
         # On Sonos, a playing announcement survives media_stop.
-        for entity_id in entity_ids:
-            await sonos.cancel_clip(self.hass, entity_id)
+        for entity_id, task in ducks.items():
+            if task is not None:
+                # Cancelling the task mid-call would leave its answer on the websocket.
+                await task
+            async with self._lock(entity_id):
+                await sonos.cancel_clip(self.hass, entity_id)
 
 
 def install() -> None:

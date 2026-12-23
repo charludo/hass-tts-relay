@@ -1,3 +1,4 @@
+import asyncio
 import itertools
 import socket
 from pathlib import Path
@@ -74,6 +75,7 @@ class Players:
             ids = data["entity_id"]
             for entity_id in [ids] if isinstance(ids, str) else ids:
                 if entity_id in self.sonos and data.get("announce"):
+                    await self.sonos[entity_id].websocket.play_clip()
                     self.sonos[entity_id].started_clip()
 
         async def media_stop(call: ServiceCall) -> None:
@@ -92,10 +94,32 @@ class Players:
 
 
 class FakeWebsocket:
+    """Takes one call at a time, like the real one. Clear `answers` to keep calls waiting."""
+
     def __init__(self) -> None:
         self.cancelled: list[str] = []
+        self.answers = asyncio.Event()
+        self.answers.set()
+        self.fail_next = False
+        self._busy = False
+
+    async def _call(self) -> None:
+        if self._busy:
+            raise RuntimeError("Concurrent call to receive() is not allowed")
+        self._busy = True
+        try:
+            await self.answers.wait()
+        finally:
+            self._busy = False
+
+    async def play_clip(self) -> None:
+        if self.fail_next:
+            self.fail_next = False
+            raise RuntimeError("Sonos rejected the clip")
+        await self._call()
 
     async def cancel_clip(self, clip_id: str):
+        await self._call()
         self.cancelled.append(clip_id)
         return {"success": True}, {}
 
