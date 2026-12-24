@@ -43,11 +43,12 @@ from .const import (
 )
 from .rules import Rule, by_priority, decide, variables
 from .silence import (
+    is_wav,
     local_file,
-    needs_wav,
     reply_path,
     silence_stream,
     silent_url,
+    stream_for_url,
     wav_path,
 )
 
@@ -75,7 +76,6 @@ class Route:
     announcements: bool = True
     silence: bool = False  # the satellites play a silent copy of what they'd play
     stream: bool = False  # play streamed (LLM) replies while they're being written
-    convert_to_wav: bool = False  # e.g. FLAC replies, which Sonos doesn't play
     source: str = "ui"
 
     @property
@@ -109,7 +109,7 @@ class Relay:
         self._waiting: dict[str, CALLBACK_TYPE] = {}
         self._asked_at: dict[str, float] = {}
         self._answering: set[str] = set()
-        self.ffmpeg_ok = True  # needed for silent copies and WAV
+        self.ffmpeg_ok = True
 
     @callback
     def add_route(self, route: Route) -> CALLBACK_TYPE:
@@ -145,15 +145,13 @@ class Relay:
     @callback
     def _check_ffmpeg(self) -> None:
         """Raise a repair while a route has an option on that ffmpeg is missing for."""
-        routes = sorted(
-            route.name for route in self.routes.values() if route.silence or route.convert_to_wav
-        )
+        routes = sorted(route.name for route in self.routes.values() if route.silence)
         if self.ffmpeg_ok or not routes:
             ir.async_delete_issue(self.hass, DOMAIN, ISSUE_NEEDS_FFMPEG)
             return
         if ir.async_get(self.hass).async_get_issue(DOMAIN, ISSUE_NEEDS_FFMPEG) is None:
             _LOGGER.warning(
-                "ffmpeg isn't available, so %s can't silence or convert replies. See %s",
+                "ffmpeg isn't available, so %s can't silence the satellites. See %s",
                 ", ".join(routes),
                 SILENCE_DOCS_URL,
             )
@@ -264,9 +262,12 @@ class Relay:
         if not token:
             return tts_output.get("url")
         silent = route.silence and silence_stream(self.hass, token)
-        if route.convert_to_wav and needs_wav(self.hass, token):
+        if self._via_wav_view(route, token):
             return wav_path(token)
         return reply_path(token) if silent else tts_output.get("url")
+
+    def _via_wav_view(self, route: Route, token: str) -> bool:
+        return sonos.is_sonos(self.hass, route.target) and is_wav(self.hass, token)
 
     def _mirror_on_satellite(self, satellite: str, token: str | None, url: str | None) -> None:
         try:
@@ -354,8 +355,11 @@ class Relay:
             return
         self._announced[key] = now
         media = announcement.media_id
-        if announcement.media_id_source == "tts":
-            media = self._speech_url(route, {"token": announcement.tts_token, "url": media})
+        token = announcement.tts_token
+        if not token and media and (stream := stream_for_url(self.hass, media)) is not None:
+            token = stream.token
+        if token or announcement.media_id_source == "tts":
+            media = self._speech_url(route, {"token": token, "url": media})
             self._check_format(route, satellite, media)
         if media and (url := self._absolute(media)) is not None:
             self._run(self.announce(route, url), "announcement", route.target)
@@ -381,10 +385,6 @@ class Relay:
         return replace(announcement, **changes) if changes else announcement
 
     def _check_format(self, route: Route, satellite: str, tts_url: str | None) -> None:
-        """Raise a repair if the satellite asks for speech the target can't play.
-
-        The satellite picks the format, e.g. FLAC on the Voice PE.
-        """
         if not tts_url or not sonos.is_sonos(self.hass, route.target):
             return
         issue_id = f"{ISSUE_REPLY_FORMAT}_{satellite}"
@@ -396,7 +396,7 @@ class Relay:
         if satellite not in self._bad_format:
             self._bad_format.add(satellite)
             _LOGGER.warning(
-                "%s asks for %s speech, which %s can't play as an announcement. See %s",
+                "%s got %s speech, which %s can't play as an announcement. See %s",
                 satellite,
                 extension,
                 route.target,
@@ -510,7 +510,8 @@ class Relay:
     async def speak(
         self, targets: list[str], message: str, pipeline: str | None, level: float | None
     ) -> None:
-        stream = speak.synthesize(self.hass, message, pipeline)
+        for_sonos = any(sonos.is_sonos(self.hass, target) for target in targets)
+        stream = speak.synthesize(self.hass, message, pipeline, for_sonos)
         seconds = await speak.duration(self.hass, stream)
         if seconds is None:
             _LOGGER.warning("Can't tell how long the speech is, not waiting for it to end")
@@ -532,14 +533,8 @@ class Relay:
         route = next((route for route in self.routes.values() if route.target == target), None)
         routed = route is not None
         if route is None:
-            route = Route(
-                name=target,
-                satellites=(),
-                target=target,
-                volume=level,
-                convert_to_wav=sonos.is_sonos(self.hass, target),
-            )
-        if route.convert_to_wav and needs_wav(self.hass, stream.token):
+            route = Route(name=target, satellites=(), target=target, volume=level)
+        if self._via_wav_view(route, stream.token):
             url = self._absolute(wav_path(stream.token))
         else:
             url = self._absolute(stream.url)
@@ -688,6 +683,7 @@ def install() -> None:
     _wrap_announcements()
     _wrap_reply_finished()
     _wrap_conversation_starts()
+    _wrap_tts_options()
     volume.install()
 
 
@@ -757,6 +753,24 @@ def _wrap_reply_finished() -> None:
 
     reply_finished._tts_relay = True  # type: ignore[attr-defined]
     AssistSatelliteEntity.tts_response_finished = reply_finished
+
+
+def _wrap_tts_options() -> None:
+    original = AssistSatelliteEntity.tts_options
+    if getattr(original.fget, "_tts_relay", False):
+        return
+
+    @wraps(original.fget)
+    def tts_options(self) -> dict[str, Any] | None:
+        options = original.fget(self)
+        relay = _relay_for(self)
+        route = relay.route_for(self.entity_id) if relay is not None else None
+        if route is None or not sonos.is_sonos(self.hass, route.target):
+            return options
+        return sonos.wav_options(options)
+
+    tts_options._tts_relay = True  # type: ignore[attr-defined]
+    AssistSatelliteEntity.tts_options = property(tts_options)
 
 
 def _wrap_conversation_starts() -> None:

@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from homeassistant.components import tts
 from homeassistant.core import HomeAssistant
 
 _LOGGER = logging.getLogger(__name__)
@@ -16,6 +17,10 @@ def speaker(hass: HomeAssistant, entity_id: str) -> Any | None:
 
 def is_sonos(hass: HomeAssistant, entity_id: str) -> bool:
     return speaker(hass, entity_id) is not None
+
+
+def wav_options(options: dict[str, Any] | None) -> dict[str, Any]:
+    return {**(options or {}), tts.ATTR_PREFERRED_FORMAT: "wav"}
 
 
 def last_announce_id(hass: HomeAssistant, entity_id: str) -> str | None:

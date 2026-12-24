@@ -25,6 +25,7 @@ _LOGGER = logging.getLogger(__name__)
 REPLY_PATH = "/api/tts_relay/reply"  # /<token>: the real reply, for the speaker
 SILENT_PATH = "/api/tts_relay/silent"  # /<name>.<ext>?src=<url>: a silent copy
 WAV_PATH = "/api/tts_relay/wav"  # /<token>.wav: the real reply as WAV, for the speaker
+TTS_PROXY_PATH = "/api/tts_proxy"
 SILENT_URL_LIFETIME = timedelta(minutes=5)
 
 CONTENT_TYPES = {"mp3": "audio/mpeg", "flac": "audio/flac", "wav": "audio/wav"}
@@ -61,13 +62,23 @@ def wav_path(token: str) -> str:
     return f"{WAV_PATH}/{token}.wav"
 
 
-def needs_wav(hass: HomeAssistant, token: str | None) -> bool:
-    """Whether the reply is in a format that's worth converting, and can be."""
+def stream_for_url(hass: HomeAssistant, url: str) -> tts.ResultStream | None:
+    path = PurePosixPath(urlparse(url).path)
+    for folder, suffix in ((TTS_PROXY_PATH, ""), (REPLY_PATH, ""), (WAV_PATH, ".wav")):
+        if path.parent == PurePosixPath(folder):
+            try:
+                return tts.async_get_stream(hass, path.name.removesuffix(suffix))
+            except KeyError:
+                return None
+    return None
+
+
+def is_wav(hass: HomeAssistant, token: str | None) -> bool:
     try:
         stream = tts.async_get_stream(hass, token) if token else None
     except KeyError:  # No text-to-speech set up.
         return False
-    return stream is not None and stream.extension not in ("wav", "mp3") and ffmpeg_ok(hass)
+    return stream is not None and stream.extension == "wav"
 
 
 def silence_stream(hass: HomeAssistant, token: str | None) -> bool:
@@ -155,14 +166,6 @@ async def silent_copy(
         yield chunk
 
 
-async def wav_copy(
-    hass: HomeAssistant, audio: AsyncIterator[bytes], extension: str
-) -> AsyncGenerator[bytes]:
-    """The audio as WAV, as it comes in."""
-    async for chunk in _ffmpeg(hass, ["-f", extension, "-i", "pipe:0"], audio, "wav", silent=False):
-        yield chunk
-
-
 def pcm_copy(
     hass: HomeAssistant, source: list[str], audio: AsyncIterator[bytes] | None, rate: int
 ) -> AsyncGenerator[bytes]:
@@ -178,6 +181,24 @@ async def seconds_of(hass: HomeAssistant, audio: bytes, extension: str) -> float
     async for chunk in pcm_copy(hass, ["-f", extension, "-i", "pipe:0"], feed(), PCM_RATE):
         size += len(chunk)
     return size / (2 * PCM_RATE)
+
+
+async def unbounded_wav(audio: AsyncIterator[bytes]) -> AsyncGenerator[bytes]:
+    header: bytes | None = b""
+    async for chunk in audio:
+        if header is None:
+            yield chunk
+            continue
+        header += chunk
+        if (start := _wav_data_start(header)) is None:
+            continue
+        if start >= 12 and not int.from_bytes(header[start - 4 : start], "little"):
+            unknown = (0xFFFFFFFF).to_bytes(4, "little")
+            header = header[:4] + unknown + header[8 : start - 4] + unknown + header[start:]
+        yield header
+        header = None
+    if header:
+        yield header
 
 
 async def _silent_wav(audio: AsyncIterator[bytes]) -> AsyncGenerator[bytes]:
@@ -323,19 +344,10 @@ class WavView(ReplyView):
 
     async def get(self, request: web.Request, name: str) -> web.StreamResponse:
         stream = self._stream(name.removesuffix(".wav"))
-        real = tts.ResultStream.async_stream_result
-        copy = wav_copy(self.hass, real(stream), stream.extension)
-        try:
-            first = await anext(copy, b"")
-        except SilenceError as err:
-            # Rather the original than nothing; some speakers may cope.
-            _LOGGER.warning("Can't convert the reply to WAV: %s", err)
-            return await super().get(request, name.removesuffix(".wav"))
         response = web.StreamResponse()
         response.content_type = CONTENT_TYPES["wav"]
         await response.prepare(request)
-        await response.write(first)
-        async for chunk in copy:
+        async for chunk in unbounded_wav(tts.ResultStream.async_stream_result(stream)):
             await response.write(chunk)
         await response.write_eof()
         return response

@@ -154,13 +154,33 @@ async def test_a_routed_player_speaks_like_a_reply_without_touching_the_volume(
     assert "extra" not in players.played[0]
 
 
-async def test_speech_is_mp3_so_sonos_gets_the_stream_unconverted(hass, players, pipeline):
+async def test_sonos_gets_the_speech_as_wav(hass, players, pipeline):
     players.sonos[SPEAKER] = FakeSonos()
     await setup_relay(hass, players)
     await speak(hass)
     [url] = players.urls()
+    assert url.startswith(BASE_URL + "/api/tts_relay/wav/")
+    audio = (await fetch(hass, url))[1]
+    assert audio[:4] == b"RIFF"
+    assert (await decode(audio))[1] > 10000
+
+
+async def test_a_sonos_and_another_player_share_one_wav(hass, players, pipeline):
+    players.sonos[SPEAKER] = FakeSonos()
+    await setup_relay(hass, players)
+    await speak(hass, entity_id=[SPEAKER, OTHER_SPEAKER])
+    urls = {p["entity_id"]: p["media_content_id"] for p in players.played}
+    assert urls[SPEAKER].startswith(BASE_URL + "/api/tts_relay/wav/")
+    assert urls[OTHER_SPEAKER].startswith(BASE_URL + "/api/tts_proxy/")
+    assert urls[OTHER_SPEAKER].endswith(".wav")
+
+
+async def test_other_players_get_the_speech_as_it_is(hass, players, pipeline):
+    await setup_relay(hass, players)
+    await speak(hass)
+    [url] = players.urls()
     assert url.startswith(BASE_URL + "/api/tts_proxy/")
-    assert (await decode((await fetch(hass, url))[1]))[1] > 10000
+    assert url.endswith(".mp3")
 
 
 async def test_one_speech_at_a_time_per_speaker(hass, players, pipeline):

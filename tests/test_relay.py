@@ -370,6 +370,23 @@ async def test_yaml_routes_must_be_distinct(hass):
             CONFIG_SCHEMA({"tts_relay": {"routes": routes}})
 
 
+@pytest.mark.parametrize("value", [True, False])
+async def test_an_old_convert_to_wav_in_yaml_is_ignored(hass, players, caplog, value):
+    relay = await setup_relay(hass, players, [{**BOTH, "convert_to_wav": value}])
+    assert relay.route_for(SAT) is not None
+    assert "convert_to_wav" in caplog.text
+
+
+async def test_an_old_convert_to_wav_in_a_ui_route_is_ignored(hass, players):
+    relay = await setup_relay(hass, players)
+    await start_setup(hass, "finish")
+    await settle(hass)
+    data = {"name": "Old", "satellites": [SAT], "target": SPEAKER, "convert_to_wav": True}
+    add_subentry(hass, "old", data)
+    await settle(hass)
+    assert relay.route_for(SAT).source == "ui"
+
+
 async def start_setup(hass, choice):
     result = await hass.config_entries.flow.async_init("tts_relay", context={"source": "user"})
     assert result["type"] is FlowResultType.MENU
@@ -640,7 +657,7 @@ async def test_flags_speech_sonos_cant_play(hass, players, caplog):
     assert reply_issues(hass) == {
         f"reply_format_{SAT}": {"satellite": SAT, "target": SPEAKER, "format": "FLAC"}
     }
-    assert caplog.text.count("asks for .flac speech") == 1
+    assert caplog.text.count("got .flac speech") == 1
 
     await run(hass, relay, tts_end("/api/tts_proxy/abc.wav"))
     assert reply_issues(hass) == {}

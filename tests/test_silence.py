@@ -61,7 +61,10 @@ class Engine(Provider):
                 struct.pack("<h", int(12000 * math.sin(2 * math.pi * 440 * i / 16000)))
                 for i in range(len(message) * 1600)
             ))
-        return "wav", buffer.getvalue()
+        data = buffer.getvalue()
+        if message.startswith("unsized"):  # As a streaming engine writes it.
+            data = data[:4] + struct.pack("<I", 36) + data[8:40] + bytes(4) + data[44:]
+        return "wav", data
 
 
 async def async_get_engine(hass, config, discovery_info=None):
