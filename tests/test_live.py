@@ -523,3 +523,29 @@ async def test_a_new_run_during_a_clear_keeps_its_own_waiting_announcement(hass,
     assert await status(hass, f"{BASE_URL}{waiting.path}") == 200
     mine = list(sonos.websocket.clips)[-1]
     assert mine not in sonos.websocket.cancelled + sonos.websocket.rejected
+
+
+async def test_every_sonos_of_the_route_gets_the_reply_in_its_own_announcement(hass, players):
+    second = "media_player.kitchen"
+    relay = await setup_relay(hass, players, [{**ROUTE, "target": [SPEAKER, second]}])
+    players.sonos[second] = FakeSonos()
+    stream = reply(hass, "wav")
+    sonos, _ = await started(hass, players, relay, stream=stream)
+    urls = players.urls()
+    assert [url.startswith(LIVE) for url in urls] == [False, False, True, True]
+    assert [p["entity_id"] for p in players.played] == [SPEAKER, second, SPEAKER, second]
+
+    async with fetch(hass, urls[2]) as first, fetch(hass, urls[3]) as other:
+        await first.content.readexactly(HEADER)
+        await other.content.readexactly(HEADER)
+        send(relay, tts_end(stream))
+        bodies = await asyncio.gather(
+            asyncio.wait_for(first.content.read(), timeout=5),
+            asyncio.wait_for(other.content.read(), timeout=5),
+        )
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    for body in bodies:
+        assert_loud_stereo(body, 2)
+    assert players.urls() == urls
+    assert sonos.websocket.cancelled == players.sonos[second].websocket.cancelled == []

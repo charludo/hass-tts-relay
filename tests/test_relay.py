@@ -291,7 +291,7 @@ async def test_serves_duck_clip(hass, players):
 BOTH = {
     "name": "Living room",
     "satellites": [SAT, OTHER_SAT],
-    "target": SPEAKER,
+    "target": [SPEAKER],
     "live_duck": False,
 }
 DUCK = BASE_URL + "/tts_relay/duck.mp3"
@@ -513,9 +513,9 @@ async def test_setup_with_a_first_route(hass, players):
     await settle(hass)
     route = relay.route_for(OTHER_SAT)
     assert route is relay.route_for(SAT)
-    assert (route.name, route.target, route.volume, route.duck) == (
+    assert (route.name, route.targets, route.volume, route.duck) == (
         "Living room",
-        SPEAKER,
+        (SPEAKER,),
         0.4,
         True,
     )
@@ -537,14 +537,14 @@ async def test_setup_without_routes_then_add_change_remove(hass, players):
 
     result = await add_route(hass, BOTH)
     assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert relay.route_for(OTHER_SAT).target == SPEAKER
+    assert relay.route_for(OTHER_SAT).targets == (SPEAKER,)
 
     office = "media_player.office"
     result = await add_route(
-        hass, {"name": "Living Room", "satellites": ["assist_satellite.x"], "target": office}
+        hass, {"name": "Living Room", "satellites": ["assist_satellite.x"], "target": [office]}
     )
     assert result["errors"] == {"name": "name_taken"}
-    result = await add_route(hass, {"name": "Office", "satellites": [SAT], "target": office})
+    result = await add_route(hass, {"name": "Office", "satellites": [SAT], "target": [office]})
     assert result["errors"] == {"satellites": "satellite_taken"}
     assert result["description_placeholders"]["taken"] == f"{SAT} (Living room)"
 
@@ -553,11 +553,11 @@ async def test_setup_without_routes_then_add_change_remove(hass, players):
     assert relay.route_for(SAT).duck is False
 
     result = await reconfigure(
-        hass, "living_room", {"name": "Downstairs", "satellites": [SAT], "target": office}
+        hass, "living_room", {"name": "Downstairs", "satellites": [SAT], "target": [office]}
     )
     assert result["reason"] == "reconfigure_successful"
     route = relay.route_for(SAT)
-    assert (route.name, route.target, route.duck) == ("Downstairs", office, False)
+    assert (route.name, route.targets, route.duck) == ("Downstairs", (office,), False)
     assert relay.route_for(OTHER_SAT) is None
     assert subentry(hass, "downstairs").title == "Downstairs"
 
@@ -570,11 +570,11 @@ async def test_yaml_routes_are_listed_but_not_editable(hass, players):
     relay = await setup_relay(hass, players, [{**BOTH, "satellites": [SAT], "volume": 0.3}])
     result = await start_setup(hass, "add_route")
     result = await hass.config_entries.flow.async_configure(
-        result["flow_id"], {"name": "Other", "satellites": [SAT, OTHER_SAT], "target": SPEAKER}
+        result["flow_id"], {"name": "Other", "satellites": [SAT, OTHER_SAT], "target": [SPEAKER]}
     )
     assert result["errors"] == {"satellites": "satellite_taken"}
     result = await hass.config_entries.flow.async_configure(
-        result["flow_id"], {"name": "Living room", "satellites": [OTHER_SAT], "target": SPEAKER}
+        result["flow_id"], {"name": "Living room", "satellites": [OTHER_SAT], "target": [SPEAKER]}
     )
     assert result["errors"] == {"name": "name_taken"}
 
@@ -588,7 +588,7 @@ async def test_yaml_routes_are_listed_but_not_editable(hass, players):
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "managed_in_yaml"
 
-    result = await add_route(hass, {"name": "Kitchen", "satellites": [SAT], "target": SPEAKER})
+    result = await add_route(hass, {"name": "Kitchen", "satellites": [SAT], "target": [SPEAKER]})
     assert result["errors"] == {"satellites": "satellite_taken"}
 
     hass.config_entries.async_remove_subentry(entry(hass), mirror.subentry_id)
@@ -616,7 +616,7 @@ async def test_yaml_takes_over_a_ui_route(hass, players):
         entry(hass), subentry(hass, "living_room"), data={**BOTH, "target": "media_player.office"}
     )
     await settle(hass)
-    assert relay.route_for(SAT).target == SPEAKER
+    assert relay.route_for(SAT).targets == (SPEAKER,)
     assert subentry(hass, "living_room").data["yaml"] is True
 
     add_subentry(
@@ -922,3 +922,95 @@ async def test_the_error_sound_needs_the_rule(hass, players):
     played = len(players.played)
     await run(hass, relay, ev(PipelineEventType.RUN_START), NO_SPEECH)
     assert len(players.played) == played
+
+
+SECOND = "media_player.kitchen"
+TWO = {"name": "Downstairs", "satellites": [SAT], "target": [SPEAKER, SECOND], "live_duck": False}
+
+
+async def test_a_reply_plays_on_every_speaker_of_the_route(hass, players):
+    relay = await setup_relay(hass, players, [TWO])
+    await run(hass, relay, tts_end())
+    assert [(p["entity_id"], p["media_content_id"]) for p in players.played] == [
+        (SPEAKER, BASE_URL + TTS),
+        (SECOND, BASE_URL + TTS),
+    ]
+
+
+async def test_each_speaker_ducks_its_own_way(hass, players):
+    sonos = players.sonos[SPEAKER] = FakeSonos()
+    hass.states.async_set(SECOND, "playing", {"volume_level": 0.5, "supported_features": 4})
+    relay = await setup_relay(hass, players, [{**TWO, "volume": 0.35}])
+
+    await run(hass, relay, ev(PipelineEventType.RUN_START))
+    assert [(p["entity_id"], p["extra"]) for p in players.played] == [(SPEAKER, {"volume": 35})]
+    assert players.volumes == [(SECOND, 0.15)]
+    duck_clip = sonos.last_announce_id
+
+    await run(hass, relay, ev(PipelineEventType.STT_VAD_END))
+    assert sonos.websocket.cancelled == [duck_clip]
+    assert players.volumes == [(SECOND, 0.15), (SECOND, 0.5)]
+
+    await run(hass, relay, tts_end(), ev(PipelineEventType.RUN_END))
+    assert [(p["entity_id"], p.get("extra")) for p in players.played[1:]] == [
+        (SPEAKER, {"volume": 35}),
+        (SECOND, None),
+    ]
+
+
+async def test_stop_cancels_the_clips_on_every_speaker(hass, players):
+    first = players.sonos[SPEAKER] = FakeSonos()
+    second = players.sonos[SECOND] = FakeSonos()
+    relay = await setup_relay(hass, players, [TWO])
+    await run(hass, relay, ev(PipelineEventType.RUN_START))
+    assert [p["entity_id"] for p in players.played] == [SPEAKER, SECOND]
+
+    await hass.services.async_call(
+        "tts_relay", "stop", {"entity_id": [SPEAKER, SECOND]}, blocking=True
+    )
+    assert first.websocket.cancelled == [first.last_announce_id]
+    assert second.websocket.cancelled == [second.last_announce_id]
+    assert players.stopped == [[SPEAKER, SECOND]]
+
+
+async def test_announcements_reach_every_speaker_once(hass, players):
+    await setup_relay(hass, players, [{**TWO, "satellites": [SAT, OTHER_SAT]}])
+    await announce(hass, satellite_entity(hass, SAT))
+    await announce(hass, satellite_entity(hass, OTHER_SAT))
+    assert [p["entity_id"] for p in players.played] == [SPEAKER, SECOND]
+
+
+async def test_a_yaml_target_is_one_entity_or_a_list(hass):
+    import voluptuous as vol
+
+    from custom_components.tts_relay import CONFIG_SCHEMA
+
+    one = {"name": "One", "satellites": [SAT], "target": SPEAKER}
+    conf = CONFIG_SCHEMA({"tts_relay": {"routes": [one, {**TWO, "satellites": [OTHER_SAT]}]}})
+    assert [route["target"] for route in conf["tts_relay"]["routes"]] == [
+        [SPEAKER],
+        [SPEAKER, SECOND],
+    ]
+    with pytest.raises(vol.Invalid):
+        CONFIG_SCHEMA({"tts_relay": {"routes": [{**one, "target": []}]}})
+
+
+async def test_a_route_stored_with_one_speaker_still_loads_and_shows_in_the_form(hass, players):
+    relay = await setup_relay(hass, players)
+    await start_setup(hass, "finish")
+    await settle(hass)
+    add_subentry(hass, "old", {"name": "Old", "satellites": [SAT], "target": SPEAKER})
+    await settle(hass)
+    assert relay.route_for(SAT).targets == (SPEAKER,)
+
+    result = await reconfigure(hass, "old")
+    (target,) = [key for key in result["data_schema"].schema if key == "target"]
+    assert target.default() == [SPEAKER]
+
+
+async def test_a_route_needs_a_speaker(hass, players):
+    await setup_relay(hass, players)
+    await start_setup(hass, "finish")
+    await settle(hass)
+    result = await add_route(hass, {"name": "Nowhere", "satellites": [SAT], "target": []})
+    assert result["errors"] == {"target": "no_target"}

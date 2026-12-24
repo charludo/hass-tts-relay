@@ -194,7 +194,7 @@ async def test_ducking_again_before_the_report_keeps_the_volume(hass, player, re
 async def test_reply_doesnt_wait_for_the_report(hass, player, relay, monkeypatch):
     plays = []
 
-    async def announce(route, url):
+    async def announce(route, target, url):
         plays.append(player.calls[:])
 
     monkeypatch.setattr(relay, "announce", announce)

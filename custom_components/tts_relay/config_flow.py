@@ -13,6 +13,7 @@ from homeassistant.config_entries import (
     SubentryFlowResult,
 )
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import selector
 
 from .const import (
@@ -47,7 +48,8 @@ TARGET_SELECTOR = selector.EntitySelector(
         filter=selector.EntityFilterSelectorConfig(
             domain="media_player",
             supported_features=["media_player.MediaPlayerEntityFeature.MEDIA_ANNOUNCE"],
-        )
+        ),
+        multiple=True,
     )
 )
 VOLUME_PERCENT_SELECTOR = selector.NumberSelector(
@@ -74,10 +76,11 @@ def _settings_schema(hass: HomeAssistant, current: Mapping[str, Any]) -> dict:
     if chosen_rules is None:
         chosen_rules = [rule.id for rule in rules if rule.default]
     volume = current.get(CONF_VOLUME)
+    targets = current.get(CONF_TARGET)
     return {
-        vol.Required(CONF_TARGET, default=current.get(CONF_TARGET, vol.UNDEFINED)): (
-            TARGET_SELECTOR
-        ),
+        vol.Required(
+            CONF_TARGET, default=vol.UNDEFINED if targets is None else cv.ensure_list(targets)
+        ): TARGET_SELECTOR,
         vol.Optional(
             CONF_VOLUME,
             description={"suggested_value": None if volume is None else round(volume * 100)},
@@ -128,7 +131,7 @@ def _route_data(form: Mapping[str, Any]) -> dict[str, Any]:
     data = {
         CONF_NAME: form[CONF_NAME].strip(),
         CONF_SATELLITES: list(form.get(CONF_SATELLITES, [])),
-        CONF_TARGET: form[CONF_TARGET],
+        CONF_TARGET: list(form[CONF_TARGET]),
         CONF_DUCK: form.get(CONF_DUCK, DEFAULT_DUCK),
         CONF_LIVE_DUCK: form.get(CONF_LIVE_DUCK, DEFAULT_LIVE_DUCK),
         CONF_ANNOUNCEMENTS: form.get(CONF_ANNOUNCEMENTS, DEFAULT_ANNOUNCEMENTS),
@@ -169,6 +172,8 @@ def _check(
         errors[CONF_SATELLITES] = "no_satellites"
     elif taken:
         errors[CONF_SATELLITES] = "satellite_taken"
+    if not data[CONF_TARGET]:
+        errors[CONF_TARGET] = "no_target"
     return errors, {"taken": ", ".join(taken)}
 
 
