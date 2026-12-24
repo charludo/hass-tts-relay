@@ -57,6 +57,7 @@ DUCKED_VOLUME = 0.3
 # The same announcement for several satellites of one route plays once.
 ANNOUNCEMENT_REPEAT_WINDOW = 5.0  # seconds
 ANSWER_WAIT = 5.0
+NO_TEXT_ERROR = "stt-no-text-recognized"
 # What a satellite plays instead of a reply we drop.
 SILENCE = Path(__file__).parent / "silence.mp3"
 # Sonos doesn't play other formats as an announcement.
@@ -106,6 +107,8 @@ class Relay:
         self._streamed: set[str] = set()  # satellites whose reply plays already
         self._asking: set[str] = set()
         self._waiting: dict[str, CALLBACK_TYPE] = {}
+        self._asked_at: dict[str, float] = {}
+        self._answering: set[str] = set()
         self.ffmpeg_ok = True  # needed for silent copies and WAV
 
     @callback
@@ -195,8 +198,20 @@ class Relay:
                 else:
                     self._stream_url.pop(satellite, None)
                 self._asking.discard(satellite)
+                asked_at = self._asked_at.pop(satellite, None)
+                if asked_at is not None and time.monotonic() - asked_at < ANSWER_WAIT:
+                    self._answering.add(satellite)
+                else:
+                    self._answering.discard(satellite)
                 if route.duck and not self._stop_waiting(satellite):
                     self._duck(route, satellite)
+            case PipelineEventType.ERROR if (
+                satellite in self._answering and data.get("code") == NO_TEXT_ERROR
+            ):
+                url = self._reply_url(
+                    route, satellite, None, None, acknowledged=False, no_answer=True
+                )
+                self._play_reply(route, satellite, url)
             case (
                 PipelineEventType.STT_VAD_END
                 | PipelineEventType.STT_END
@@ -300,6 +315,7 @@ class Relay:
         if satellite not in self._asking:
             return
         self._asking.discard(satellite)
+        self._asked_at[satellite] = time.monotonic()
         route = self._by_satellite.get(satellite)
         if route is None or not route.duck:
             return
@@ -432,6 +448,7 @@ class Relay:
         tts_url: str | None,
         *,
         acknowledged: bool,
+        no_answer: bool = False,
     ) -> str | None:
         url = tts_url
         if rules := self.rules_for(route):
@@ -442,6 +459,7 @@ class Relay:
                 tts_url=tts_url,
                 sounds=self.sounds,
                 acknowledged=acknowledged,
+                no_answer=no_answer,
             )
             if (reply := decide(rules, values, self.sounds)) is not None:
                 _LOGGER.debug("%s: rule %s plays %s", satellite, reply.rule, reply.url)

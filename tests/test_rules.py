@@ -8,7 +8,13 @@ from homeassistant.data_entry_flow import FlowResultType
 SAT = "assist_satellite.living_room"
 SPEAKER = "media_player.living_room"
 TTS = "/api/tts_proxy/abc.mp3"
-ALL_SHIPPED = ["intent_sounds", "chime_on_success", "quiet_on_no_match", "chime_on_error"]
+ALL_SHIPPED = [
+    "intent_sounds",
+    "chime_on_success",
+    "quiet_on_no_match",
+    "chime_on_error",
+    "chime_on_no_answer",
+]
 
 
 def card(title: str) -> dict:

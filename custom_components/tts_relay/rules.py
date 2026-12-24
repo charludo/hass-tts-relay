@@ -118,6 +118,7 @@ def variables(
     tts_url: str | None,
     sounds: dict[str, str],
     acknowledged: bool,
+    no_answer: bool,
 ) -> dict[str, Any]:
     response = (intent_output or {}).get("response") or {}
     speech = ((response.get("speech") or {}).get("plain") or {}).get("speech")
@@ -134,6 +135,7 @@ def variables(
         "error_code": error_code,
         "card": card or None,
         "acknowledged": acknowledged,
+        "no_answer": no_answer,
         "sounds": sounds,
         "satellite": satellite,
         "target": target,
