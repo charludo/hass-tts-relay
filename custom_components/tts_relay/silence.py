@@ -18,6 +18,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.network import NoURLAvailableError, get_url
 
 from .const import DATA_RELAY, SOUNDS_URL_PATH
+from .pcm import UNKNOWN_SIZE, wav_data_start
 from .rules import user_dir
 
 _LOGGER = logging.getLogger(__name__)
@@ -190,10 +191,10 @@ async def unbounded_wav(audio: AsyncIterator[bytes]) -> AsyncGenerator[bytes]:
             yield chunk
             continue
         header += chunk
-        if (start := _wav_data_start(header)) is None:
+        if (start := wav_data_start(header)) is None:
             continue
         if start >= 12 and not int.from_bytes(header[start - 4 : start], "little"):
-            unknown = (0xFFFFFFFF).to_bytes(4, "little")
+            unknown = UNKNOWN_SIZE.to_bytes(4, "little")
             header = header[:4] + unknown + header[8 : start - 4] + unknown + header[start:]
         yield header
         header = None
@@ -209,26 +210,11 @@ async def _silent_wav(audio: AsyncIterator[bytes]) -> AsyncGenerator[bytes]:
             yield bytes(len(chunk))
             continue
         header += chunk
-        if (start := _wav_data_start(header)) is None:
+        if (start := wav_data_start(header)) is None:
             continue
         yield header[:start]
         yield bytes(len(header) - start)
         header = None
-
-
-def _wav_data_start(header: bytes) -> int | None:
-    """Where the samples begin, or None if the header isn't complete yet."""
-    if len(header) < 12:
-        return None
-    if header[:4] != b"RIFF" or header[8:12] != b"WAVE":
-        return 0  # Raw samples.
-    position = 12
-    while position + 8 <= len(header):
-        size = int.from_bytes(header[position + 4 : position + 8], "little")
-        if header[position : position + 4] == b"data":
-            return position + 8
-        position += 8 + size + (size & 1)
-    return None
 
 
 def _binary(hass: HomeAssistant) -> str:
