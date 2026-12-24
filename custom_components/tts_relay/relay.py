@@ -41,6 +41,7 @@ from .const import (
     PE_DOCS_URL,
     SILENCE_DOCS_URL,
 )
+from .live import Live, Waiting
 from .rules import Rule, by_priority, decide, variables
 from .silence import (
     is_wav,
@@ -76,6 +77,7 @@ class Route:
     announcements: bool = True
     silence: bool = False  # the satellites play a silent copy of what they'd play
     stream: bool = False  # play streamed (LLM) replies while they're being written
+    live_duck: bool = True
     source: str = "ui"
 
     @property
@@ -110,6 +112,7 @@ class Relay:
         self._asked_at: dict[str, float] = {}
         self._answering: set[str] = set()
         self.ffmpeg_ok = True
+        self.live = Live(hass)
 
     @callback
     def add_route(self, route: Route) -> CALLBACK_TYPE:
@@ -210,6 +213,8 @@ class Relay:
                     route, satellite, None, None, acknowledged=False, no_answer=True
                 )
                 self._play_reply(route, satellite, url)
+            case PipelineEventType.STT_VAD_END | PipelineEventType.STT_END if self._live(route):
+                self._wait_for_reply(route, satellite)
             case (
                 PipelineEventType.STT_VAD_END
                 | PipelineEventType.STT_END
@@ -584,18 +589,42 @@ class Relay:
         return entry is not None and entry.platform == "music_assistant"
 
     def _start_duck(self, route: Route) -> None:
-        url = self._absolute(DUCK_URL_PATH)
-        if url is None:
-            return
         previous = self._ducks.pop(route.target, None)
+        old = self.live.detach(route.target)
 
         async def play() -> list[str]:
-            await self._end_duck(route.target, previous)
+            await self._end_duck(route.target, previous, old)
+            if (url := self._absolute(DUCK_URL_PATH)) is None:
+                return []
             clip = await self.announce(route, url)
             return [clip] if clip else []
 
         self._ducks[route.target] = self.hass.async_create_background_task(
             play(), name=f"tts_relay.duck[{route.target}]"
+        )
+
+    def _live(self, route: Route) -> bool:
+        return route.live_duck and route.duck and sonos.is_sonos(self.hass, route.target)
+
+    def _wait_for_reply(self, route: Route, satellite: str) -> None:
+        target = route.target
+        if self.live.waiting(target) is not None or self._duckers.get(target, set()) - {satellite}:
+            return
+        waiting = self.live.start(target)
+        if (url := self._absolute(waiting.path)) is None:
+            self.live.end(target)
+            return
+        previous = self._ducks.get(target)
+
+        async def play() -> list[str]:
+            clips = await previous if previous is not None else []
+            clip = await self.announce(route, url)
+            waiting.announced()
+            waiting.clip = clip
+            return [*clips, clip] if clip else clips
+
+        self._ducks[target] = self.hass.async_create_background_task(
+            play(), name=f"tts_relay.waiting[{target}]"
         )
 
     def _lower_volume(self, target: str) -> None:
@@ -637,20 +666,32 @@ class Relay:
             del self._holds[target]
 
     async def _clear_duck(self, target: str) -> None:
+        task = self._ducks.pop(target, None)
+        waiting = self.live.detach(target)
         await self._restore_volume(target)
-        await self._end_duck(target, self._ducks.pop(target, None))
+        await self._end_duck(target, task, waiting)
 
     async def _end_duck(
-        self, target: str, task: asyncio.Task[list[str]] | None, last: str | None = None
+        self,
+        target: str,
+        task: asyncio.Task[list[str]] | None,
+        waiting: Waiting | None,
+        last: str | None = None,
     ) -> None:
         # A short command can end before Sonos has started the clips. Waiting
         # gets their IDs, so the cancel can't miss them.
         clips = list(await task) if task is not None else []
         if last and last not in clips:
             clips.append(last)
+        if waiting is not None and waiting.fetched_at is not None and waiting.over:
+            clips = [clip for clip in clips if clip != waiting.clip]
         await self._cancel(target, clips)
+        if waiting is not None:
+            self.live.drop(waiting)
 
     async def _replace_duck(self, route: Route, url: str, others: bool = False) -> None:
+        if not others and await self._join(route, url):
+            return
         # Cancel first, or the reply would wait for the duck clip to end.
         # Other speakers get their volume back too, or the reply would be quiet.
         await self._clear_duck(route.target)
@@ -659,6 +700,17 @@ class Relay:
             # Another satellite is still listening.
             self._start_duck(route)
 
+    async def _join(self, route: Route, url: str) -> bool:
+        waiting = self.live.waiting(route.target)
+        task = self._ducks.get(route.target)
+        if waiting is None or (audio := await self.live.audio(url)) is None:
+            return False
+        if not await waiting.play(audio):
+            return self._ducks.get(route.target) is not task
+        if self._ducks.get(route.target) is task:
+            del self._ducks[route.target]
+        return True
+
     async def _cancel(self, target: str, clips: list[str]) -> None:
         for clip_id in reversed(clips):
             async with self._lock(target):
@@ -666,6 +718,7 @@ class Relay:
 
     async def stop(self, entity_ids: list[str]) -> None:
         ducks = {entity_id: self._ducks.pop(entity_id, None) for entity_id in entity_ids}
+        waitings = {entity_id: self.live.detach(entity_id) for entity_id in entity_ids}
         for entity_id in entity_ids:
             self._duckers.pop(entity_id, None)
         try:
@@ -675,7 +728,12 @@ class Relay:
         finally:
             # On Sonos, a playing announcement survives media_stop.
             for entity_id, task in ducks.items():
-                await self._end_duck(entity_id, task, sonos.last_announce_id(self.hass, entity_id))
+                await self._end_duck(
+                    entity_id,
+                    task,
+                    waitings[entity_id],
+                    sonos.last_announce_id(self.hass, entity_id),
+                )
 
 
 def install() -> None:

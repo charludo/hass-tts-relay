@@ -291,6 +291,7 @@ async def _ffmpeg(
             await process.wait()
         if writer is not None:
             writer.cancel()
+            await asyncio.gather(writer, return_exceptions=True)
 
 
 class ReplyView(HomeAssistantView):

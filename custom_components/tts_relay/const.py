@@ -17,6 +17,7 @@ CONF_SILENCE = "silence"
 CONF_TARGET = "target"
 CONF_VOLUME = "volume"
 CONF_DUCK = "duck"
+CONF_LIVE_DUCK = "live_duck"
 CONF_MESSAGE = "message"
 CONF_PIPELINE = "pipeline"
 CONF_ROUTES = "routes"
@@ -28,6 +29,7 @@ CONF_YAML = "yaml"
 SUBENTRY_ROUTE = "route"
 
 DEFAULT_DUCK = True
+DEFAULT_LIVE_DUCK = True
 DEFAULT_ANNOUNCEMENTS = True
 DEFAULT_SILENCE = False
 DEFAULT_STREAM = False

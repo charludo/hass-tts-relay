@@ -19,6 +19,7 @@ from .const import (
     CONF_ANNOUNCEMENTS,
     CONF_CONVERT_TO_WAV,
     CONF_DUCK,
+    CONF_LIVE_DUCK,
     CONF_MESSAGE,
     CONF_NAME,
     CONF_PIPELINE,
@@ -34,6 +35,7 @@ from .const import (
     DATA_RELAY,
     DEFAULT_ANNOUNCEMENTS,
     DEFAULT_DUCK,
+    DEFAULT_LIVE_DUCK,
     DEFAULT_SILENCE,
     DEFAULT_STREAM,
     DOMAIN,
@@ -44,6 +46,7 @@ from .const import (
     SOUNDS_URL_PATH,
     SUBENTRY_ROUTE,
 )
+from .live import LiveView
 from .relay import Relay, Route, install, route_id
 from .rules import async_load_rules, async_load_sounds, user_dir
 from .silence import ReplyView, SilentView, WavView, async_ffmpeg_available
@@ -76,6 +79,7 @@ ROUTE_SCHEMA = vol.All(
             vol.Required(CONF_TARGET): cv.entity_domain("media_player"),
             vol.Optional(CONF_VOLUME): vol.All(vol.Coerce(float), vol.Range(min=0.0, max=1.0)),
             vol.Optional(CONF_DUCK, default=DEFAULT_DUCK): cv.boolean,
+            vol.Optional(CONF_LIVE_DUCK, default=DEFAULT_LIVE_DUCK): cv.boolean,
             vol.Optional(CONF_RULES): [cv.slug],
             vol.Optional(CONF_ANNOUNCEMENTS, default=DEFAULT_ANNOUNCEMENTS): cv.boolean,
             vol.Optional(CONF_SILENCE, default=DEFAULT_SILENCE): cv.boolean,
@@ -121,6 +125,7 @@ def _route(settings: Mapping[str, Any], source: str) -> Route:
         target=settings[CONF_TARGET],
         volume=settings.get(CONF_VOLUME),
         duck=settings.get(CONF_DUCK, DEFAULT_DUCK),
+        live_duck=settings.get(CONF_LIVE_DUCK, DEFAULT_LIVE_DUCK),
         rules=None if rules is None else tuple(rules),
         announcements=settings.get(CONF_ANNOUNCEMENTS, DEFAULT_ANNOUNCEMENTS),
         silence=settings.get(CONF_SILENCE, DEFAULT_SILENCE),
@@ -152,10 +157,14 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     hass.http.register_view(ReplyView(hass))
     hass.http.register_view(SilentView(hass))
     hass.http.register_view(WavView(hass))
+    hass.http.register_view(LiveView(relay.live))
 
     async def load_rules_and_sounds() -> None:
         relay.rules = await async_load_rules(hass)
         relay.sounds = await async_load_sounds(hass, conf.get(CONF_SOUNDS, {}))
+        hass.async_create_background_task(
+            relay.live.preload(relay.sounds.values()), name="tts_relay.preload_sounds"
+        )
         for route in relay.routes.values():
             _warn_about_unknown_rules(relay, route)
 
@@ -223,6 +232,7 @@ def _yaml_route_data(route: Route) -> dict[str, Any]:
         CONF_SATELLITES: list(route.satellites),
         CONF_TARGET: route.target,
         CONF_DUCK: route.duck,
+        CONF_LIVE_DUCK: route.live_duck,
         CONF_ANNOUNCEMENTS: route.announcements,
         CONF_SILENCE: route.silence,
         CONF_STREAM: route.stream,
