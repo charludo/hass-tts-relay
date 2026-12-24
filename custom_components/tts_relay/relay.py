@@ -535,6 +535,8 @@ class Relay:
         elif self._is_music_assistant(target):
             # Music Assistant plays a chime before announcements by default.
             data["extra"] = {"use_pre_announce": False}
+            if route.volume is not None:
+                data["extra"]["announce_volume"] = round(route.volume * 100)
         async with self._lock(target):
             before = sonos.last_announce_id(self.hass, target)
             await self.hass.services.async_call("media_player", "play_media", data, blocking=True)
@@ -600,6 +602,7 @@ class Relay:
             or previous is None
             or not features & MediaPlayerEntityFeature.VOLUME_SET
             or sonos.is_sonos(self.hass, target)
+            or self._is_music_assistant(target)
         ):
             yield
             return

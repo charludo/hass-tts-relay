@@ -1067,3 +1067,18 @@ async def test_stop_takes_a_group_too(hass, players):
     await hass.services.async_call("tts_relay", "stop", {"entity_id": [GROUP]}, blocking=True)
     assert players.stopped == [[SPEAKER, SECOND]]
     assert (first.websocket.cancelled, second.websocket.cancelled) == (["clip-1"], ["clip-2"])
+
+
+async def test_music_assistant_takes_the_route_volume_with_the_announcement(hass, players):
+    from homeassistant.helpers import entity_registry as er
+
+    target = er.async_get(hass).async_get_or_create(
+        "media_player", "music_assistant", "living-room", suggested_object_id="ma_living_room"
+    )
+    relay = await setup_relay(
+        hass,
+        players,
+        [{"name": "Living room", "satellites": [SAT], "target": target.entity_id, "volume": 0.35}],
+    )
+    await run(hass, relay, tts_end())
+    assert players.played[0]["extra"] == {"use_pre_announce": False, "announce_volume": 35}
