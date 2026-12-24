@@ -96,7 +96,7 @@ class Relay:
         self.sounds: dict[str, str] = {}
         self._intent_output: dict[str, dict[str, Any] | None] = {}
         self._acknowledged: set[str] = set()
-        self._ducks: dict[str, asyncio.Task[str | None]] = {}
+        self._ducks: dict[str, asyncio.Task[list[str]]] = {}
         self._locks: dict[str, asyncio.Lock] = {}  # Sonos websocket calls, by target
         self._holds: dict[str, volume.Hold] = {}  # volume ducks, by target
         self._speaking: dict[str, asyncio.Lock] = {}
@@ -589,10 +589,10 @@ class Relay:
             return
         previous = self._ducks.pop(route.target, None)
 
-        async def play() -> str | None:
-            if previous is not None:
-                await self._cancel(route.target, await previous)
-            return await self.announce(route, url)
+        async def play() -> list[str]:
+            await self._end_duck(route.target, previous)
+            clip = await self.announce(route, url)
+            return [clip] if clip else []
 
         self._ducks[route.target] = self.hass.async_create_background_task(
             play(), name=f"tts_relay.duck[{route.target}]"
@@ -638,12 +638,17 @@ class Relay:
 
     async def _clear_duck(self, target: str) -> None:
         await self._restore_volume(target)
-        task = self._ducks.pop(target, None)
-        if task is None:
-            return
-        # A short command can end before Sonos has started the clip. Waiting gets
-        # the clip's ID, so the cancel can't miss it.
-        await self._cancel(target, await task)
+        await self._end_duck(target, self._ducks.pop(target, None))
+
+    async def _end_duck(
+        self, target: str, task: asyncio.Task[list[str]] | None, last: str | None = None
+    ) -> None:
+        # A short command can end before Sonos has started the clips. Waiting
+        # gets their IDs, so the cancel can't miss them.
+        clips = list(await task) if task is not None else []
+        if last and last not in clips:
+            clips.append(last)
+        await self._cancel(target, clips)
 
     async def _replace_duck(self, route: Route, url: str, others: bool = False) -> None:
         # Cancel first, or the reply would wait for the duck clip to end.
@@ -654,8 +659,8 @@ class Relay:
             # Another satellite is still listening.
             self._start_duck(route)
 
-    async def _cancel(self, target: str, clip_id: str | None) -> None:
-        if clip_id:
+    async def _cancel(self, target: str, clips: list[str]) -> None:
+        for clip_id in reversed(clips):
             async with self._lock(target):
                 await sonos.cancel_clip(self.hass, target, clip_id)
 
@@ -668,13 +673,9 @@ class Relay:
                 "media_player", "media_stop", {"entity_id": entity_ids}, blocking=True
             )
         finally:
+            # On Sonos, a playing announcement survives media_stop.
             for entity_id, task in ducks.items():
-                if task is not None:
-                    # Cancelling the task mid-call would leave its answer on the websocket.
-                    await task
-                async with self._lock(entity_id):
-                    # On Sonos, a playing announcement survives media_stop.
-                    await sonos.cancel_clip(self.hass, entity_id)
+                await self._end_duck(entity_id, task, sonos.last_announce_id(self.hass, entity_id))
 
 
 def install() -> None:
