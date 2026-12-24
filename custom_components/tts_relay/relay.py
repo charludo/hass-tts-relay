@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import AsyncIterator, Callable, Coroutine
+from collections.abc import AsyncIterator, Callable, Coroutine, Iterable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext
 from dataclasses import dataclass, replace
 from functools import wraps
@@ -22,7 +22,7 @@ from homeassistant.components.media_player import (
     MediaPlayerEntityFeature,
     MediaPlayerState,
 )
-from homeassistant.const import ATTR_SUPPORTED_FEATURES
+from homeassistant.const import ATTR_ENTITY_ID, ATTR_SUPPORTED_FEATURES
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
@@ -173,7 +173,24 @@ class Relay:
         return self._by_satellite.get(satellite)
 
     def _speakers(self, route: Route) -> list[str]:
-        return list(route.targets)
+        return self._expand(route.targets)
+
+    def _expand(self, entity_ids: Iterable[str], seen: set[str] | None = None) -> list[str]:
+        if seen is None:
+            seen = set()
+        speakers: list[str] = []
+        for entity_id in entity_ids:
+            if entity_id in seen:
+                continue
+            seen.add(entity_id)
+            state = self.hass.states.get(entity_id)
+            members = state.attributes.get(ATTR_ENTITY_ID) if state else None
+            if isinstance(members, list) and all(isinstance(m, str) for m in members):
+                present = [m for m in members if self.hass.states.get(m) is not None]
+                speakers += self._expand(present, seen)
+            else:
+                speakers.append(entity_id)
+        return speakers
 
     def has_sonos(self, route: Route) -> bool:
         return any(sonos.is_sonos(self.hass, target) for target in self._speakers(route))
@@ -528,6 +545,10 @@ class Relay:
     async def speak(
         self, targets: list[str], message: str, pipeline: str | None, level: float | None
     ) -> None:
+        targets = self._expand(targets)
+        if not targets:
+            _LOGGER.warning("No media player to speak on")
+            return
         for_sonos = any(sonos.is_sonos(self.hass, target) for target in targets)
         stream = speak.synthesize(self.hass, message, pipeline, for_sonos)
         seconds = await speak.duration(self.hass, stream)
@@ -733,6 +754,10 @@ class Relay:
                 await sonos.cancel_clip(self.hass, target, clip_id)
 
     async def stop(self, entity_ids: list[str], announcements_only: bool = False) -> None:
+        entity_ids = self._expand(entity_ids)
+        if not entity_ids:
+            _LOGGER.warning("No media player to stop")
+            return
         ducks = {entity_id: self._ducks.pop(entity_id, None) for entity_id in entity_ids}
         waitings = {entity_id: self.live.detach(entity_id) for entity_id in entity_ids}
         for entity_id in entity_ids:

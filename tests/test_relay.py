@@ -1014,3 +1014,56 @@ async def test_a_route_needs_a_speaker(hass, players):
     await settle(hass)
     result = await add_route(hass, {"name": "Nowhere", "satellites": [SAT], "target": []})
     assert result["errors"] == {"target": "no_target"}
+
+
+GROUP = "media_player.downstairs"
+
+
+def group(hass, entity_id, *members, missing=()):
+    for member in members:
+        if hass.states.get(member) is None:
+            hass.states.async_set(member, "idle")
+    hass.states.async_set(entity_id, "idle", {"entity_id": [*members, *missing]})
+
+
+async def test_a_media_player_group_stands_for_its_members(hass, players):
+    group(hass, GROUP, SPEAKER, SECOND)
+    sonos = players.sonos[SPEAKER] = FakeSonos()
+    relay = await setup_relay(hass, players, [{**TWO, "target": GROUP, "volume": 0.35}])
+
+    await run(hass, relay, ev(PipelineEventType.RUN_START), tts_end())
+    assert [(p["entity_id"], p.get("extra")) for p in players.played] == [
+        (SPEAKER, {"volume": 35}),
+        (SPEAKER, {"volume": 35}),
+        (SECOND, None),
+    ]
+    assert sonos.websocket.cancelled == [list(sonos.websocket.clips)[0]]
+
+
+async def test_members_are_read_when_the_group_is_used(hass, players):
+    group(hass, GROUP, SPEAKER)
+    relay = await setup_relay(hass, players, [{**TWO, "target": GROUP}])
+    await run(hass, relay, tts_end())
+    group(hass, GROUP, SECOND)
+    await run(hass, relay, tts_end())
+    assert [p["entity_id"] for p in players.played] == [SPEAKER, SECOND]
+
+
+async def test_nested_groups_play_each_member_once_and_skip_missing_ones(hass, players):
+    group(hass, GROUP, SPEAKER, "media_player.upstairs", GROUP)
+    group(hass, "media_player.upstairs", SECOND, SPEAKER, missing=["media_player.missing"])
+    relay = await setup_relay(hass, players, [{**TWO, "target": [GROUP, SECOND]}])
+    await run(hass, relay, tts_end())
+    assert [p["entity_id"] for p in players.played] == [SPEAKER, SECOND]
+
+
+async def test_stop_takes_a_group_too(hass, players):
+    group(hass, GROUP, SPEAKER, SECOND)
+    first = players.sonos[SPEAKER] = FakeSonos()
+    first.last_announce_id = "clip-1"
+    second = players.sonos[SECOND] = FakeSonos()
+    second.last_announce_id = "clip-2"
+    await setup_relay(hass, players)
+    await hass.services.async_call("tts_relay", "stop", {"entity_id": [GROUP]}, blocking=True)
+    assert players.stopped == [[SPEAKER, SECOND]]
+    assert (first.websocket.cancelled, second.websocket.cancelled) == (["clip-1"], ["clip-2"])
