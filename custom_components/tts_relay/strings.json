@@ -150,6 +150,10 @@
         "entity_id": {
           "name": "Media players",
           "description": "The media players to stop."
+        },
+        "announcements_only": {
+          "name": "Announcements only",
+          "description": "On Sonos, only stop announcements and keep the music playing. Other media players only get a ducked volume back."
         }
       }
     },

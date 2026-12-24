@@ -10,6 +10,7 @@ if TYPE_CHECKING:
 DOMAIN = "tts_relay"
 
 CONF_ANNOUNCEMENTS = "announcements"
+CONF_ANNOUNCEMENTS_ONLY = "announcements_only"
 CONF_CONVERT_TO_WAV = "convert_to_wav"
 CONF_NAME = "name"
 CONF_SATELLITES = "satellites"

@@ -6,6 +6,9 @@ stop:
         entity:
           domain: media_player
           multiple: true
+    announcements_only:
+      selector:
+        boolean:
 speak:
   fields:
     entity_id:
