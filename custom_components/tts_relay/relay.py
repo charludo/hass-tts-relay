@@ -26,6 +26,7 @@ from homeassistant.const import ATTR_SUPPORTED_FEATURES
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
+from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.network import NoURLAvailableError, get_url
 from homeassistant.util import slugify
 
@@ -54,6 +55,7 @@ _LOGGER = logging.getLogger(__name__)
 DUCKED_VOLUME = 0.3
 # The same announcement for several satellites of one route plays once.
 ANNOUNCEMENT_REPEAT_WINDOW = 5.0  # seconds
+ANSWER_WAIT = 5.0
 # What a satellite plays instead of a reply we drop.
 SILENCE = Path(__file__).parent / "silence.mp3"
 # Sonos doesn't play other formats as an announcement.
@@ -100,6 +102,8 @@ class Relay:
         self._bad_format: set[str] = set()  # satellites already warned about
         self._stream_url: dict[str, str] = {}  # the run's reply, if it may stream
         self._streamed: set[str] = set()  # satellites whose reply plays already
+        self._asking: set[str] = set()
+        self._waiting: dict[str, CALLBACK_TYPE] = {}
         self.ffmpeg_ok = True  # needed for silent copies and WAV
 
     @callback
@@ -188,7 +192,8 @@ class Relay:
                     self._stream_url[satellite] = speech
                 else:
                     self._stream_url.pop(satellite, None)
-                if route.duck:
+                self._asking.discard(satellite)
+                if route.duck and not self._stop_waiting(satellite):
                     self._duck(route, satellite)
             case (
                 PipelineEventType.STT_VAD_END
@@ -205,7 +210,9 @@ class Relay:
                 ):
                     self._stream(route, satellite, tts_url)
             case PipelineEventType.INTENT_END:
-                self._intent_output[satellite] = data.get("intent_output")
+                output = self._intent_output[satellite] = data.get("intent_output")
+                if (output or {}).get("continue_conversation"):
+                    self._asking.add(satellite)
             case PipelineEventType.TTS_START:
                 if data.get("acknowledge_override"):
                     self._acknowledged.add(satellite)
@@ -276,6 +283,39 @@ class Relay:
         else:
             others = self._leave(route.target, satellite)
             self._run(self._replace_duck(route, url, others), "reply", route.target)
+
+    @callback
+    def expect_answer(self, satellite: str, expected: bool = True) -> bool:
+        was_expected = satellite in self._asking
+        if expected:
+            self._asking.add(satellite)
+        else:
+            self._asking.discard(satellite)
+        return was_expected
+
+    @callback
+    def handle_reply_finished(self, satellite: str) -> None:
+        if satellite not in self._asking:
+            return
+        self._asking.discard(satellite)
+        route = self._by_satellite.get(satellite)
+        if route is None or not route.duck:
+            return
+        self._stop_waiting(satellite)
+        self._duck(route, satellite)
+
+        @callback
+        def give_up(_now: Any) -> None:
+            if self._waiting.pop(satellite, None) is not None:
+                self._release(route.target, satellite)
+
+        self._waiting[satellite] = async_call_later(self.hass, ANSWER_WAIT, give_up)
+
+    def _stop_waiting(self, satellite: str) -> bool:
+        if (cancel := self._waiting.pop(satellite, None)) is None:
+            return False
+        cancel()
+        return True
 
     @callback
     def handle_announcement(
@@ -559,6 +599,8 @@ def install() -> None:
     """Wrap the satellite entity, and the relative volume intent."""
     _wrap_pipeline_events()
     _wrap_announcements()
+    _wrap_reply_finished()
+    _wrap_conversation_starts()
     volume.install()
 
 
@@ -610,3 +652,46 @@ def _wrap_announcements() -> None:
 
     resolve_announcement._tts_relay = True  # type: ignore[attr-defined]
     AssistSatelliteEntity._resolve_announcement_media_id = resolve_announcement
+
+
+def _wrap_reply_finished() -> None:
+    original: Callable[[Any], None] = AssistSatelliteEntity.tts_response_finished
+    if getattr(original, "_tts_relay", False):
+        return
+
+    @wraps(original)
+    def reply_finished(self) -> None:
+        original(self)
+        if (relay := _relay_for(self)) is not None:
+            try:
+                relay.handle_reply_finished(self.entity_id)
+            except Exception:
+                _LOGGER.exception("Handling the end of a reply for %s failed", self.entity_id)
+
+    reply_finished._tts_relay = True  # type: ignore[attr-defined]
+    AssistSatelliteEntity.tts_response_finished = reply_finished
+
+
+def _wrap_conversation_starts() -> None:
+    for name in ("async_internal_start_conversation", "async_internal_ask_question"):
+        original = getattr(AssistSatelliteEntity, name)
+        if not getattr(original, "_tts_relay", False):
+            setattr(AssistSatelliteEntity, name, _expecting_answer(original))
+
+
+def _expecting_answer(
+    original: Callable[..., Coroutine[Any, Any, Any]],
+) -> Callable[..., Coroutine[Any, Any, Any]]:
+    @wraps(original)
+    async def start(self, *args: Any, **kwargs: Any) -> Any:
+        relay = _relay_for(self)
+        already = relay is not None and relay.expect_answer(self.entity_id)
+        try:
+            return await original(self, *args, **kwargs)
+        except BaseException:
+            if relay is not None and not already:
+                relay.expect_answer(self.entity_id, expected=False)
+            raise
+
+    start._tts_relay = True  # type: ignore[attr-defined]
+    return start
