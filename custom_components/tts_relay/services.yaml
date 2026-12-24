@@ -6,4 +6,27 @@ stop:
         entity:
           domain: media_player
           multiple: true
+speak:
+  fields:
+    entity_id:
+      required: true
+      selector:
+        entity:
+          domain: media_player
+          multiple: true
+    message:
+      required: true
+      selector:
+        text:
+          multiline: true
+    pipeline:
+      selector:
+        assist_pipeline:
+    volume:
+      selector:
+        number:
+          min: 0
+          max: 1
+          step: 0.05
+          mode: slider
 reload:

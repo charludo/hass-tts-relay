@@ -17,6 +17,8 @@ CONF_SILENCE = "silence"
 CONF_TARGET = "target"
 CONF_VOLUME = "volume"
 CONF_DUCK = "duck"
+CONF_MESSAGE = "message"
+CONF_PIPELINE = "pipeline"
 CONF_ROUTES = "routes"
 CONF_RULES = "rules"
 CONF_SOUNDS = "sounds"
@@ -31,6 +33,7 @@ DEFAULT_CONVERT_TO_WAV = False
 DEFAULT_SILENCE = False
 DEFAULT_STREAM = False
 
+SERVICE_SPEAK = "speak"
 SERVICE_STOP = "stop"
 SERVICE_RELOAD = "reload"
 

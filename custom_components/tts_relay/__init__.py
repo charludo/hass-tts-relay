@@ -19,7 +19,9 @@ from .const import (
     CONF_ANNOUNCEMENTS,
     CONF_CONVERT_TO_WAV,
     CONF_DUCK,
+    CONF_MESSAGE,
     CONF_NAME,
+    CONF_PIPELINE,
     CONF_ROUTES,
     CONF_RULES,
     CONF_SATELLITES,
@@ -38,6 +40,7 @@ from .const import (
     DOMAIN,
     DUCK_URL_PATH,
     SERVICE_RELOAD,
+    SERVICE_SPEAK,
     SERVICE_STOP,
     SOUNDS_URL_PATH,
     SUBENTRY_ROUTE,
@@ -93,6 +96,15 @@ CONFIG_SCHEMA = vol.Schema(
 )
 
 STOP_SCHEMA = vol.Schema({vol.Required(ATTR_ENTITY_ID): cv.entity_ids})
+
+SPEAK_SCHEMA = vol.Schema(
+    {
+        vol.Required(ATTR_ENTITY_ID): cv.entity_ids,
+        vol.Required(CONF_MESSAGE): cv.string,
+        vol.Optional(CONF_PIPELINE): cv.string,
+        vol.Optional(CONF_VOLUME): vol.All(vol.Coerce(float), vol.Range(min=0.0, max=1.0)),
+    }
+)
 
 
 def _create_user_dirs(hass: HomeAssistant) -> None:
@@ -157,10 +169,19 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     async def stop(call: ServiceCall) -> None:
         await relay.stop(call.data[ATTR_ENTITY_ID])
 
+    async def speak(call: ServiceCall) -> None:
+        await relay.speak(
+            call.data[ATTR_ENTITY_ID],
+            call.data[CONF_MESSAGE],
+            call.data.get(CONF_PIPELINE),
+            call.data.get(CONF_VOLUME),
+        )
+
     async def reload(call: ServiceCall) -> None:
         await load_rules_and_sounds()
 
     hass.services.async_register(DOMAIN, SERVICE_STOP, stop, schema=STOP_SCHEMA)
+    hass.services.async_register(DOMAIN, SERVICE_SPEAK, speak, schema=SPEAK_SCHEMA)
     hass.services.async_register(DOMAIN, SERVICE_RELOAD, reload, schema=vol.Schema({}))
     return True
 

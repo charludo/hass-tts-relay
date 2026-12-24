@@ -3,6 +3,9 @@
     "stop": {
       "service": "mdi:stop"
     },
+    "speak": {
+      "service": "mdi:bullhorn"
+    },
     "reload": {
       "service": "mdi:reload"
     }

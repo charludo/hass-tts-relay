@@ -40,12 +40,17 @@ import io, math, struct, wave
 from homeassistant.components.tts import Provider
 
 
+CALLS = []
+
+
 class Engine(Provider):
     name = "Test"
     default_language = "en"
     supported_languages = ["en"]
+    supported_options = ["voice"]
 
     def get_tts_audio(self, message, language, options):
+        CALLS.append((language, dict(options)))
         # A second of tone for every ten characters.
         buffer = io.BytesIO()
         with wave.open(buffer, "wb") as file:

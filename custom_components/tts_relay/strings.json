@@ -128,6 +128,20 @@
       "description": "{routes} use *Silence the satellites* or *Convert replies to WAV*, but ffmpeg isn't available. TTS Relay needs it for both, so for now the satellites are heard, and replies are relayed in their original format. Everything else keeps working.\n\nHome Assistant normally comes with ffmpeg. If yours doesn't, install it, or set the path to it in the FFmpeg integration, and restart Home Assistant. This message goes away once ffmpeg is found, or once no route has these options on."
     }
   },
+  "exceptions": {
+    "no_assist_pipeline": {
+      "message": "Assist pipelines aren't set up, so there is no voice to speak in."
+    },
+    "pipeline_not_found": {
+      "message": "There is no Assist pipeline called {pipeline}."
+    },
+    "no_tts_engine": {
+      "message": "The text-to-speech engine of the Assist pipeline {pipeline} isn't available."
+    },
+    "no_url": {
+      "message": "No Home Assistant URL is configured, so speakers can't fetch the speech."
+    }
+  },
   "services": {
     "stop": {
       "name": "Stop",
@@ -136,6 +150,28 @@
         "entity_id": {
           "name": "Media players",
           "description": "The media players to stop."
+        }
+      }
+    },
+    "speak": {
+      "name": "Speak",
+      "description": "Speaks a message in the voice of an Assist pipeline, and returns once it has finished playing.",
+      "fields": {
+        "entity_id": {
+          "name": "Media players",
+          "description": "The media players to speak on. They speak at the same time."
+        },
+        "message": {
+          "name": "Message",
+          "description": "What to say."
+        },
+        "pipeline": {
+          "name": "Pipeline",
+          "description": "The Assist pipeline whose text-to-speech engine, language and voice to use. Defaults to the preferred pipeline."
+        },
+        "volume": {
+          "name": "Volume",
+          "description": "How loud to speak, from 0 to 1. Ignored for a media player with a route, which speaks like replies do. Defaults to the media player's own volume."
         }
       }
     },

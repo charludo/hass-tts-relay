@@ -3,8 +3,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Callable, Coroutine
-from contextlib import AbstractAsyncContextManager, nullcontext
+from collections.abc import AsyncIterator, Callable, Coroutine
+from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext
 from dataclasses import dataclass, replace
 from functools import wraps
 from pathlib import Path, PurePosixPath
@@ -24,13 +24,14 @@ from homeassistant.components.media_player import (
 )
 from homeassistant.const import ATTR_SUPPORTED_FEATURES
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.network import NoURLAvailableError, get_url
 from homeassistant.util import slugify
 
-from . import sonos, volume
+from . import sonos, speak, volume
 from .const import (
     DATA_RELAY,
     DOMAIN,
@@ -97,6 +98,7 @@ class Relay:
         self._ducks: dict[str, asyncio.Task[str | None]] = {}
         self._locks: dict[str, asyncio.Lock] = {}  # Sonos websocket calls, by target
         self._holds: dict[str, volume.Hold] = {}  # volume ducks, by target
+        self._speaking: dict[str, asyncio.Lock] = {}
         self._duckers: dict[str, set[str]] = {}
         self._announced: dict[tuple[str, str], float] = {}  # (target, what) -> when
         self._bad_format: set[str] = set()  # satellites already warned about
@@ -462,6 +464,13 @@ class Relay:
 
     async def announce(self, route: Route, url: str) -> str | None:
         """Return the ID of the Sonos clip this started, if any."""
+        try:
+            return await self._announce(route, url)
+        except Exception:
+            _LOGGER.exception("Playing %s on %s failed", url, route.target)
+            return None
+
+    async def _announce(self, route: Route, url: str) -> str | None:
         data: dict[str, Any] = {
             "entity_id": route.target,
             "announce": True,
@@ -473,18 +482,78 @@ class Relay:
         elif self._is_music_assistant(route.target):
             # Music Assistant plays a chime before announcements by default.
             data["extra"] = {"use_pre_announce": False}
+        async with self._lock(route.target):
+            before = sonos.last_announce_id(self.hass, route.target)
+            await self.hass.services.async_call("media_player", "play_media", data, blocking=True)
+            clip_id = sonos.last_announce_id(self.hass, route.target)
+        # Unchanged means the clip didn't start.
+        return clip_id if clip_id != before else None
+
+    async def speak(
+        self, targets: list[str], message: str, pipeline: str | None, level: float | None
+    ) -> None:
+        stream = speak.synthesize(self.hass, message, pipeline)
+        seconds = await speak.duration(self.hass, stream)
+        if seconds is None:
+            _LOGGER.warning("Can't tell how long the speech is, not waiting for it to end")
+        results = await asyncio.gather(
+            *(self._speak_on(target, stream, seconds, level) for target in targets),
+            return_exceptions=True,
+        )
+        errors = []
+        for target, result in zip(targets, results, strict=True):
+            if isinstance(result, BaseException):
+                _LOGGER.error("Speaking on %s failed: %s", target, result)
+                errors.append(result)
+        if errors:
+            raise errors[0]
+
+    async def _speak_on(
+        self, target: str, stream: tts.ResultStream, seconds: float | None, level: float | None
+    ) -> None:
+        route = next((route for route in self.routes.values() if route.target == target), None)
+        routed = route is not None
+        if route is None:
+            route = Route(
+                name=target,
+                satellites=(),
+                target=target,
+                volume=level,
+                convert_to_wav=sonos.is_sonos(self.hass, target),
+            )
+        if route.convert_to_wav and needs_wav(self.hass, stream.token):
+            url = self._absolute(wav_path(stream.token))
+        else:
+            url = self._absolute(stream.url)
+        if url is None:
+            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="no_url")
+        async with (
+            self._speaking.setdefault(target, asyncio.Lock()),
+            self._volume_for_speech(route, routed),
+        ):
+            await self._announce(route, url)
+            if seconds is not None:
+                await asyncio.sleep(seconds)
+
+    @asynccontextmanager
+    async def _volume_for_speech(self, route: Route, routed: bool) -> AsyncIterator[None]:
+        state = self.hass.states.get(route.target)
+        previous = state.attributes.get(ATTR_MEDIA_VOLUME_LEVEL) if state else None
+        features = state.attributes.get(ATTR_SUPPORTED_FEATURES, 0) if state else 0
+        if (
+            routed
+            or route.volume is None
+            or previous is None
+            or not features & MediaPlayerEntityFeature.VOLUME_SET
+            or sonos.is_sonos(self.hass, route.target)
+        ):
+            yield
+            return
+        await volume.set_volume(self.hass, route.target, route.volume)
         try:
-            async with self._lock(route.target):
-                before = sonos.last_announce_id(self.hass, route.target)
-                await self.hass.services.async_call(
-                    "media_player", "play_media", data, blocking=True
-                )
-                clip_id = sonos.last_announce_id(self.hass, route.target)
-            # Unchanged means the clip didn't start.
-            return clip_id if clip_id != before else None
-        except Exception:
-            _LOGGER.exception("Playing %s on %s failed", url, route.target)
-            return None
+            yield
+        finally:
+            await volume.set_volume(self.hass, route.target, previous)
 
     def _lock(self, target: str) -> AbstractAsyncContextManager[Any]:
         """One websocket call at a time per Sonos speaker.

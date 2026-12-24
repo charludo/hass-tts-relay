@@ -28,6 +28,7 @@ SILENT_URL_LIFETIME = timedelta(minutes=5)
 
 CONTENT_TYPES = {"mp3": "audio/mpeg", "flac": "audio/flac", "wav": "audio/wav"}
 CHUNK = 64 * 1024
+PCM_RATE = 16000
 
 _SILENCED = "_tts_relay_silenced"
 
@@ -159,6 +160,18 @@ async def wav_copy(
     """The audio as WAV, as it comes in."""
     async for chunk in _ffmpeg(hass, ["-f", extension, "-i", "pipe:0"], audio, "wav", silent=False):
         yield chunk
+
+
+async def seconds_of(hass: HomeAssistant, audio: bytes, extension: str) -> float:
+
+    async def feed() -> AsyncGenerator[bytes]:
+        yield audio
+
+    source = ["-f", extension, "-i", "pipe:0", "-ar", str(PCM_RATE), "-ac", "1"]
+    size = 0
+    async for chunk in _ffmpeg(hass, source, feed(), "s16le", silent=False):
+        size += len(chunk)
+    return size / (2 * PCM_RATE)
 
 
 async def _silent_wav(audio: AsyncIterator[bytes]) -> AsyncGenerator[bytes]:

@@ -562,6 +562,8 @@ async def test_ui_texts_load(hass, players):
     assert texts["component.tts_relay.config_subentries.route.initiate_flow.user"] == "Add route"
     texts = await async_get_translations(hass, "en", "issues", ["tts_relay"])
     assert "{format}" in texts["component.tts_relay.issues.reply_format.description"]
+    texts = await async_get_translations(hass, "en", "exceptions", ["tts_relay"])
+    assert "{pipeline}" in texts["component.tts_relay.exceptions.pipeline_not_found.message"]
 
 
 def satellite_entity(hass, entity_id):
