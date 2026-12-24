@@ -163,14 +163,19 @@ async def wav_copy(
         yield chunk
 
 
+def pcm_copy(
+    hass: HomeAssistant, source: list[str], audio: AsyncIterator[bytes] | None, rate: int
+) -> AsyncGenerator[bytes]:
+    return _ffmpeg(hass, [*source, "-ar", str(rate), "-ac", "1"], audio, "s16le", silent=False)
+
+
 async def seconds_of(hass: HomeAssistant, audio: bytes, extension: str) -> float:
 
     async def feed() -> AsyncGenerator[bytes]:
         yield audio
 
-    source = ["-f", extension, "-i", "pipe:0", "-ar", str(PCM_RATE), "-ac", "1"]
     size = 0
-    async for chunk in _ffmpeg(hass, source, feed(), "s16le", silent=False):
+    async for chunk in pcm_copy(hass, ["-f", extension, "-i", "pipe:0"], feed(), PCM_RATE):
         size += len(chunk)
     return size / (2 * PCM_RATE)
 
