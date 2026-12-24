@@ -118,6 +118,22 @@ async def test_sounds_from_www_play_on_the_satellite_too(hass, players, speech):
     assert await played_by_satellite(speech) == CHIME
 
 
+async def test_sounds_from_a_symlinked_folder_play_on_the_satellite_too(
+    hass, players, speech, tmp_path
+):
+    elsewhere = tmp_path / "store" / "sounds"
+    elsewhere.mkdir(parents=True)
+    (elsewhere / "error.mp3").write_bytes(CHIME)
+    www = Path(hass.config.path("www"))
+    www.mkdir(exist_ok=True)
+    (www / "sounds").symlink_to(elsewhere)
+    relay = await setup_relay(
+        hass, players, route("chime_on_error"), sounds={"error": "/local/sounds/error.mp3"}
+    )
+    await reply(hass, relay, speech, FAILED)
+    assert await played_by_satellite(speech) == CHIME
+
+
 async def test_remote_sounds_are_silence_on_the_satellite(hass, players, speech):
     relay = await setup_relay(
         hass, players, route("chime_on_error"), sounds={"error": "https://example.com/e.mp3"}

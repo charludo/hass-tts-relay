@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import posixpath
 import shutil
 from collections.abc import AsyncGenerator, AsyncIterator
 from datetime import timedelta
@@ -130,14 +131,14 @@ def local_file(hass: HomeAssistant, url: str) -> Path | None:
     base = base_url(hass)
     if parsed.netloc and (base is None or parsed.netloc != urlparse(base).netloc):
         return None
-    relative = PurePosixPath(parsed.path)
+    relative = PurePosixPath(posixpath.normpath(parsed.path))
     for prefix, folder in (
         (PurePosixPath(SOUNDS_URL_PATH), user_dir(hass, "sounds")),
         (PurePosixPath("/local"), Path(hass.config.path("www"))),
     ):
         if relative.is_relative_to(prefix):
-            path = (folder / relative.relative_to(prefix)).resolve()
-            if path.is_relative_to(folder.resolve()) and path.is_file():
+            path = folder.joinpath(*relative.relative_to(prefix).parts)
+            if path.is_file():
                 return path
     return None
 
