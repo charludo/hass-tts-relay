@@ -541,16 +541,18 @@ class Relay:
         ducks = {entity_id: self._ducks.pop(entity_id, None) for entity_id in entity_ids}
         for entity_id in entity_ids:
             self._duckers.pop(entity_id, None)
-        await self.hass.services.async_call(
-            "media_player", "media_stop", {"entity_id": entity_ids}, blocking=True
-        )
-        # On Sonos, a playing announcement survives media_stop.
-        for entity_id, task in ducks.items():
-            if task is not None:
-                # Cancelling the task mid-call would leave its answer on the websocket.
-                await task
-            async with self._lock(entity_id):
-                await sonos.cancel_clip(self.hass, entity_id)
+        try:
+            await self.hass.services.async_call(
+                "media_player", "media_stop", {"entity_id": entity_ids}, blocking=True
+            )
+        finally:
+            for entity_id, task in ducks.items():
+                if task is not None:
+                    # Cancelling the task mid-call would leave its answer on the websocket.
+                    await task
+                async with self._lock(entity_id):
+                    # On Sonos, a playing announcement survives media_stop.
+                    await sonos.cancel_clip(self.hass, entity_id)
 
 
 def install() -> None:
