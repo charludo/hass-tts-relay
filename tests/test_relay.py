@@ -562,6 +562,8 @@ async def test_ui_texts_load(hass, players):
     assert texts["component.tts_relay.config_subentries.route.initiate_flow.user"] == "Add route"
     texts = await async_get_translations(hass, "en", "issues", ["tts_relay"])
     assert "{format}" in texts["component.tts_relay.issues.reply_format.description"]
+    texts = await async_get_translations(hass, "en", "exceptions", ["tts_relay"])
+    assert "{pipeline}" in texts["component.tts_relay.exceptions.pipeline_not_found.message"]
 
 
 def satellite_entity(hass, entity_id):
@@ -800,3 +802,46 @@ async def test_a_failing_second_question_leaves_the_duck_hold_as_it_was(
     await hass.async_block_till_done(wait_background_tasks=True)
 
     assert players.urls() == ([BASE_URL + "/tts_relay/duck.mp3"] if running_reply_asks else [])
+
+
+NO_SPEECH = ev(PipelineEventType.ERROR, {"code": "stt-no-text-recognized", "message": ""})
+
+
+async def no_answer_relay(hass, players, rules=("chime_on_no_answer",)):
+    return await setup_relay(
+        hass,
+        players,
+        [{"name": "Living room", "satellites": [SAT], "target": SPEAKER, "rules": list(rules)}],
+        sounds={"error": "/local/error.mp3"},
+    )
+
+
+async def test_a_listen_that_hears_nothing_after_a_question_plays_the_error_sound(hass, players):
+    relay = await no_answer_relay(hass, players)
+    await ask(hass, relay)
+    await run(hass, relay, ev(PipelineEventType.RUN_START), NO_SPEECH)
+    assert players.urls()[-1] == BASE_URL + "/local/error.mp3"
+
+
+async def test_a_wake_word_run_that_hears_nothing_stays_silent(hass, players):
+    relay = await no_answer_relay(hass, players)
+    await run(hass, relay, ev(PipelineEventType.RUN_START), NO_SPEECH)
+    assert players.played == []
+
+
+async def test_a_run_long_after_a_question_stays_silent(hass, players, monkeypatch):
+    monkeypatch.setattr("custom_components.tts_relay.relay.ANSWER_WAIT", 0.05)
+    relay = await no_answer_relay(hass, players)
+    await ask(hass, relay)
+    played = len(players.played)
+    await asyncio.sleep(0.1)
+    await run(hass, relay, ev(PipelineEventType.RUN_START), NO_SPEECH)
+    assert len(players.played) == played
+
+
+async def test_the_error_sound_needs_the_rule(hass, players):
+    relay = await no_answer_relay(hass, players, rules=())
+    await ask(hass, relay)
+    played = len(players.played)
+    await run(hass, relay, ev(PipelineEventType.RUN_START), NO_SPEECH)
+    assert len(players.played) == played

@@ -1,0 +1,7 @@
+name: Chime on no answer
+description: >-
+  When the satellite listens for the answer to a question and hears nothing, play the sound named `error`. This only applies within a few seconds after a question. Later runs that hear nothing stay silent. Needs a sound named `error`.
+default: false
+priority: 60
+reply: >-
+  {{ 'error' if no_answer and 'error' in sounds }}
