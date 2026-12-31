@@ -17,6 +17,7 @@ from homeassistant.helpers.typing import ConfigType
 
 from .const import (
     CONF_ANNOUNCEMENTS,
+    CONF_ANNOUNCEMENTS_ONLY,
     CONF_CONVERT_TO_WAV,
     CONF_DUCK,
     CONF_LIVE_DUCK,
@@ -100,7 +101,12 @@ CONFIG_SCHEMA = vol.Schema(
     extra=vol.ALLOW_EXTRA,
 )
 
-STOP_SCHEMA = vol.Schema({vol.Required(ATTR_ENTITY_ID): cv.entity_ids})
+STOP_SCHEMA = vol.Schema(
+    {
+        vol.Required(ATTR_ENTITY_ID): cv.entity_ids,
+        vol.Optional(CONF_ANNOUNCEMENTS_ONLY, default=False): cv.boolean,
+    }
+)
 
 SPEAK_SCHEMA = vol.Schema(
     {
@@ -176,7 +182,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         relay.add_route(route)
 
     async def stop(call: ServiceCall) -> None:
-        await relay.stop(call.data[ATTR_ENTITY_ID])
+        await relay.stop(call.data[ATTR_ENTITY_ID], call.data[CONF_ANNOUNCEMENTS_ONLY])
 
     async def speak(call: ServiceCall) -> None:
         await relay.speak(

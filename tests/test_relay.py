@@ -255,6 +255,30 @@ async def test_stop_cancels_the_duck_clip_and_the_one_playing_last(hass, players
     assert sonos.websocket.cancelled == ["clip-playing", duck_clip]
 
 
+async def test_stop_announcements_only_keeps_the_music_playing(hass, players):
+    sonos = players.sonos[SPEAKER] = FakeSonos()
+    sonos.last_announce_id = "clip-playing"
+    await setup_relay(hass, players)
+    await hass.services.async_call(
+        "tts_relay", "stop", {"entity_id": [SPEAKER], "announcements_only": True}, blocking=True
+    )
+    assert players.stopped == []
+    assert sonos.websocket.cancelled == ["clip-playing"]
+
+
+async def test_stop_announcements_only_restores_a_ducked_volume(hass, players):
+    playing(hass)
+    relay = await setup_relay(
+        hass, players, [{"name": "Living room", "satellites": [SAT], "target": SPEAKER}]
+    )
+    await run(hass, relay, ev(PipelineEventType.RUN_START))
+    await hass.services.async_call(
+        "tts_relay", "stop", {"entity_id": [SPEAKER], "announcements_only": True}, blocking=True
+    )
+    assert players.volumes == [(SPEAKER, 0.15), (SPEAKER, 0.5)]
+    assert players.stopped == []
+
+
 async def test_serves_duck_clip(hass, players):
     await setup_relay(hass, players)
     await hass.async_start()

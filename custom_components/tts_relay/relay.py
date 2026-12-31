@@ -716,15 +716,19 @@ class Relay:
             async with self._lock(target):
                 await sonos.cancel_clip(self.hass, target, clip_id)
 
-    async def stop(self, entity_ids: list[str]) -> None:
+    async def stop(self, entity_ids: list[str], announcements_only: bool = False) -> None:
         ducks = {entity_id: self._ducks.pop(entity_id, None) for entity_id in entity_ids}
         waitings = {entity_id: self.live.detach(entity_id) for entity_id in entity_ids}
         for entity_id in entity_ids:
             self._duckers.pop(entity_id, None)
         try:
-            await self.hass.services.async_call(
-                "media_player", "media_stop", {"entity_id": entity_ids}, blocking=True
-            )
+            if announcements_only:
+                for entity_id in entity_ids:
+                    await self._restore_volume(entity_id)
+            else:
+                await self.hass.services.async_call(
+                    "media_player", "media_stop", {"entity_id": entity_ids}, blocking=True
+                )
         finally:
             # On Sonos, a playing announcement survives media_stop.
             for entity_id, task in ducks.items():
