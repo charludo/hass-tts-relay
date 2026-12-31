@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from homeassistant.components import tts
 from homeassistant.core import HomeAssistant
 
 _LOGGER = logging.getLogger(__name__)
@@ -18,15 +19,17 @@ def is_sonos(hass: HomeAssistant, entity_id: str) -> bool:
     return speaker(hass, entity_id) is not None
 
 
+def wav_options(options: dict[str, Any] | None) -> dict[str, Any]:
+    return {**(options or {}), tts.ATTR_PREFERRED_FORMAT: "wav"}
+
+
 def last_announce_id(hass: HomeAssistant, entity_id: str) -> str | None:
     return getattr(speaker(hass, entity_id), "last_announce_id", None)
 
 
-async def cancel_clip(hass: HomeAssistant, entity_id: str, clip_id: str | None = None) -> None:
-    sonos = speaker(hass, entity_id)
-    websocket = getattr(sonos, "websocket", None)
-    clip_id = clip_id or getattr(sonos, "last_announce_id", None)
-    if websocket is None or not clip_id:
+async def cancel_clip(hass: HomeAssistant, entity_id: str, clip_id: str) -> None:
+    websocket = getattr(speaker(hass, entity_id), "websocket", None)
+    if websocket is None:
         return
     try:
         response, _ = await websocket.cancel_clip(clip_id)

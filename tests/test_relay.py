@@ -66,7 +66,15 @@ async def test_sonos_ducks_while_listening(hass, players):
     relay = await setup_relay(
         hass,
         players,
-        [{"name": "Living room", "satellites": [SAT], "target": SPEAKER, "volume": 0.35}],
+        [
+            {
+                "name": "Living room",
+                "satellites": [SAT],
+                "target": SPEAKER,
+                "volume": 0.35,
+                "live_duck": False,
+            }
+        ],
     )
 
     await run(hass, relay, ev(PipelineEventType.RUN_START))
@@ -154,7 +162,12 @@ async def test_volume_restored_before_the_intent_without_vad_end(hass, players):
         players,
         [
             {"name": "Living room", "satellites": [SAT], "target": SPEAKER},
-            {"name": "Kitchen", "satellites": [OTHER_SAT], "target": "media_player.sonos"},
+            {
+                "name": "Kitchen",
+                "satellites": [OTHER_SAT],
+                "target": "media_player.sonos",
+                "live_duck": False,
+            },
         ],
     )
     for satellite in (SAT, OTHER_SAT):
@@ -230,6 +243,18 @@ async def test_stop(hass, players):
     assert sonos.websocket.cancelled == ["clip-playing"]
 
 
+async def test_stop_cancels_the_duck_clip_and_the_one_playing_last(hass, players):
+    sonos = players.sonos[SPEAKER] = FakeSonos()
+    relay = await setup_relay(
+        hass, players, [{"name": "Living room", "satellites": [SAT], "target": SPEAKER}]
+    )
+    await run(hass, relay, ev(PipelineEventType.RUN_START))
+    duck_clip = sonos.last_announce_id
+    sonos.last_announce_id = "clip-playing"
+    await hass.services.async_call("tts_relay", "stop", {"entity_id": [SPEAKER]}, blocking=True)
+    assert sonos.websocket.cancelled == ["clip-playing", duck_clip]
+
+
 async def test_serves_duck_clip(hass, players):
     await setup_relay(hass, players)
     await hass.async_start()
@@ -239,7 +264,12 @@ async def test_serves_duck_clip(hass, players):
         assert len(await response.read()) > 1000
 
 
-BOTH = {"name": "Living room", "satellites": [SAT, OTHER_SAT], "target": SPEAKER}
+BOTH = {
+    "name": "Living room",
+    "satellites": [SAT, OTHER_SAT],
+    "target": SPEAKER,
+    "live_duck": False,
+}
 DUCK = BASE_URL + "/tts_relay/duck.mp3"
 
 
@@ -293,7 +323,9 @@ async def settle_tasks() -> None:
 async def test_follow_up_duck_waits_for_the_reply_call(hass, players, caplog):
     sonos = players.sonos[SPEAKER] = FakeSonos()
     relay = await setup_relay(
-        hass, players, [{"name": "Living room", "satellites": [SAT], "target": SPEAKER}]
+        hass,
+        players,
+        [{"name": "Living room", "satellites": [SAT], "target": SPEAKER, "live_duck": False}],
     )
     await run(hass, relay, ev(PipelineEventType.RUN_START), ev(PipelineEventType.STT_VAD_END))
     first_clip = sonos.last_announce_id
@@ -317,7 +349,9 @@ async def test_follow_up_duck_waits_for_the_reply_call(hass, players, caplog):
 async def test_failed_duck_behind_the_reply_leaves_the_reply_playing(hass, players):
     sonos = players.sonos[SPEAKER] = FakeSonos()
     relay = await setup_relay(
-        hass, players, [{"name": "Living room", "satellites": [SAT], "target": SPEAKER}]
+        hass,
+        players,
+        [{"name": "Living room", "satellites": [SAT], "target": SPEAKER, "live_duck": False}],
     )
     await run(hass, relay, ev(PipelineEventType.RUN_START), ev(PipelineEventType.STT_VAD_END))
     first_clip = sonos.last_announce_id
@@ -368,6 +402,23 @@ async def test_yaml_routes_must_be_distinct(hass):
     ):
         with pytest.raises(vol.Invalid):
             CONFIG_SCHEMA({"tts_relay": {"routes": routes}})
+
+
+@pytest.mark.parametrize("value", [True, False])
+async def test_an_old_convert_to_wav_in_yaml_is_ignored(hass, players, caplog, value):
+    relay = await setup_relay(hass, players, [{**BOTH, "convert_to_wav": value}])
+    assert relay.route_for(SAT) is not None
+    assert "convert_to_wav" in caplog.text
+
+
+async def test_an_old_convert_to_wav_in_a_ui_route_is_ignored(hass, players):
+    relay = await setup_relay(hass, players)
+    await start_setup(hass, "finish")
+    await settle(hass)
+    data = {"name": "Old", "satellites": [SAT], "target": SPEAKER, "convert_to_wav": True}
+    add_subentry(hass, "old", data)
+    await settle(hass)
+    assert relay.route_for(SAT).source == "ui"
 
 
 async def start_setup(hass, choice):
@@ -640,7 +691,7 @@ async def test_flags_speech_sonos_cant_play(hass, players, caplog):
     assert reply_issues(hass) == {
         f"reply_format_{SAT}": {"satellite": SAT, "target": SPEAKER, "format": "FLAC"}
     }
-    assert caplog.text.count("asks for .flac speech") == 1
+    assert caplog.text.count("got .flac speech") == 1
 
     await run(hass, relay, tts_end("/api/tts_proxy/abc.wav"))
     assert reply_issues(hass) == {}
@@ -717,7 +768,9 @@ async def ask(hass, relay, ending=None):
 async def test_sonos_stays_ducked_between_a_question_and_its_answer(hass, players):
     sonos = players.sonos[SPEAKER] = FakeSonos()
     relay = await setup_relay(
-        hass, players, [{"name": "Living room", "satellites": [SAT], "target": SPEAKER}]
+        hass,
+        players,
+        [{"name": "Living room", "satellites": [SAT], "target": SPEAKER, "live_duck": False}],
     )
     await ask(hass, relay)
     duck = BASE_URL + "/tts_relay/duck.mp3"

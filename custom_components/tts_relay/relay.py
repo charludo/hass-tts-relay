@@ -41,13 +41,15 @@ from .const import (
     PE_DOCS_URL,
     SILENCE_DOCS_URL,
 )
+from .live import Live, Waiting
 from .rules import Rule, by_priority, decide, variables
 from .silence import (
+    is_wav,
     local_file,
-    needs_wav,
     reply_path,
     silence_stream,
     silent_url,
+    stream_for_url,
     wav_path,
 )
 
@@ -75,7 +77,7 @@ class Route:
     announcements: bool = True
     silence: bool = False  # the satellites play a silent copy of what they'd play
     stream: bool = False  # play streamed (LLM) replies while they're being written
-    convert_to_wav: bool = False  # e.g. FLAC replies, which Sonos doesn't play
+    live_duck: bool = True
     source: str = "ui"
 
     @property
@@ -96,7 +98,7 @@ class Relay:
         self.sounds: dict[str, str] = {}
         self._intent_output: dict[str, dict[str, Any] | None] = {}
         self._acknowledged: set[str] = set()
-        self._ducks: dict[str, asyncio.Task[str | None]] = {}
+        self._ducks: dict[str, asyncio.Task[list[str]]] = {}
         self._locks: dict[str, asyncio.Lock] = {}  # Sonos websocket calls, by target
         self._holds: dict[str, volume.Hold] = {}  # volume ducks, by target
         self._speaking: dict[str, asyncio.Lock] = {}
@@ -109,7 +111,8 @@ class Relay:
         self._waiting: dict[str, CALLBACK_TYPE] = {}
         self._asked_at: dict[str, float] = {}
         self._answering: set[str] = set()
-        self.ffmpeg_ok = True  # needed for silent copies and WAV
+        self.ffmpeg_ok = True
+        self.live = Live(hass)
 
     @callback
     def add_route(self, route: Route) -> CALLBACK_TYPE:
@@ -145,15 +148,13 @@ class Relay:
     @callback
     def _check_ffmpeg(self) -> None:
         """Raise a repair while a route has an option on that ffmpeg is missing for."""
-        routes = sorted(
-            route.name for route in self.routes.values() if route.silence or route.convert_to_wav
-        )
+        routes = sorted(route.name for route in self.routes.values() if route.silence)
         if self.ffmpeg_ok or not routes:
             ir.async_delete_issue(self.hass, DOMAIN, ISSUE_NEEDS_FFMPEG)
             return
         if ir.async_get(self.hass).async_get_issue(DOMAIN, ISSUE_NEEDS_FFMPEG) is None:
             _LOGGER.warning(
-                "ffmpeg isn't available, so %s can't silence or convert replies. See %s",
+                "ffmpeg isn't available, so %s can't silence the satellites. See %s",
                 ", ".join(routes),
                 SILENCE_DOCS_URL,
             )
@@ -212,6 +213,8 @@ class Relay:
                     route, satellite, None, None, acknowledged=False, no_answer=True
                 )
                 self._play_reply(route, satellite, url)
+            case PipelineEventType.STT_VAD_END | PipelineEventType.STT_END if self._live(route):
+                self._wait_for_reply(route, satellite)
             case (
                 PipelineEventType.STT_VAD_END
                 | PipelineEventType.STT_END
@@ -264,9 +267,12 @@ class Relay:
         if not token:
             return tts_output.get("url")
         silent = route.silence and silence_stream(self.hass, token)
-        if route.convert_to_wav and needs_wav(self.hass, token):
+        if self._via_wav_view(route, token):
             return wav_path(token)
         return reply_path(token) if silent else tts_output.get("url")
+
+    def _via_wav_view(self, route: Route, token: str) -> bool:
+        return sonos.is_sonos(self.hass, route.target) and is_wav(self.hass, token)
 
     def _mirror_on_satellite(self, satellite: str, token: str | None, url: str | None) -> None:
         try:
@@ -354,8 +360,11 @@ class Relay:
             return
         self._announced[key] = now
         media = announcement.media_id
-        if announcement.media_id_source == "tts":
-            media = self._speech_url(route, {"token": announcement.tts_token, "url": media})
+        token = announcement.tts_token
+        if not token and media and (stream := stream_for_url(self.hass, media)) is not None:
+            token = stream.token
+        if token or announcement.media_id_source == "tts":
+            media = self._speech_url(route, {"token": token, "url": media})
             self._check_format(route, satellite, media)
         if media and (url := self._absolute(media)) is not None:
             self._run(self.announce(route, url), "announcement", route.target)
@@ -381,10 +390,6 @@ class Relay:
         return replace(announcement, **changes) if changes else announcement
 
     def _check_format(self, route: Route, satellite: str, tts_url: str | None) -> None:
-        """Raise a repair if the satellite asks for speech the target can't play.
-
-        The satellite picks the format, e.g. FLAC on the Voice PE.
-        """
         if not tts_url or not sonos.is_sonos(self.hass, route.target):
             return
         issue_id = f"{ISSUE_REPLY_FORMAT}_{satellite}"
@@ -396,7 +401,7 @@ class Relay:
         if satellite not in self._bad_format:
             self._bad_format.add(satellite)
             _LOGGER.warning(
-                "%s asks for %s speech, which %s can't play as an announcement. See %s",
+                "%s got %s speech, which %s can't play as an announcement. See %s",
                 satellite,
                 extension,
                 route.target,
@@ -510,7 +515,8 @@ class Relay:
     async def speak(
         self, targets: list[str], message: str, pipeline: str | None, level: float | None
     ) -> None:
-        stream = speak.synthesize(self.hass, message, pipeline)
+        for_sonos = any(sonos.is_sonos(self.hass, target) for target in targets)
+        stream = speak.synthesize(self.hass, message, pipeline, for_sonos)
         seconds = await speak.duration(self.hass, stream)
         if seconds is None:
             _LOGGER.warning("Can't tell how long the speech is, not waiting for it to end")
@@ -532,14 +538,8 @@ class Relay:
         route = next((route for route in self.routes.values() if route.target == target), None)
         routed = route is not None
         if route is None:
-            route = Route(
-                name=target,
-                satellites=(),
-                target=target,
-                volume=level,
-                convert_to_wav=sonos.is_sonos(self.hass, target),
-            )
-        if route.convert_to_wav and needs_wav(self.hass, stream.token):
+            route = Route(name=target, satellites=(), target=target, volume=level)
+        if self._via_wav_view(route, stream.token):
             url = self._absolute(wav_path(stream.token))
         else:
             url = self._absolute(stream.url)
@@ -589,18 +589,42 @@ class Relay:
         return entry is not None and entry.platform == "music_assistant"
 
     def _start_duck(self, route: Route) -> None:
-        url = self._absolute(DUCK_URL_PATH)
-        if url is None:
-            return
         previous = self._ducks.pop(route.target, None)
+        old = self.live.detach(route.target)
 
-        async def play() -> str | None:
-            if previous is not None:
-                await self._cancel(route.target, await previous)
-            return await self.announce(route, url)
+        async def play() -> list[str]:
+            await self._end_duck(route.target, previous, old)
+            if (url := self._absolute(DUCK_URL_PATH)) is None:
+                return []
+            clip = await self.announce(route, url)
+            return [clip] if clip else []
 
         self._ducks[route.target] = self.hass.async_create_background_task(
             play(), name=f"tts_relay.duck[{route.target}]"
+        )
+
+    def _live(self, route: Route) -> bool:
+        return route.live_duck and route.duck and sonos.is_sonos(self.hass, route.target)
+
+    def _wait_for_reply(self, route: Route, satellite: str) -> None:
+        target = route.target
+        if self.live.waiting(target) is not None or self._duckers.get(target, set()) - {satellite}:
+            return
+        waiting = self.live.start(target)
+        if (url := self._absolute(waiting.path)) is None:
+            self.live.end(target)
+            return
+        previous = self._ducks.get(target)
+
+        async def play() -> list[str]:
+            clips = await previous if previous is not None else []
+            clip = await self.announce(route, url)
+            waiting.announced()
+            waiting.clip = clip
+            return [*clips, clip] if clip else clips
+
+        self._ducks[target] = self.hass.async_create_background_task(
+            play(), name=f"tts_relay.waiting[{target}]"
         )
 
     def _lower_volume(self, target: str) -> None:
@@ -642,15 +666,32 @@ class Relay:
             del self._holds[target]
 
     async def _clear_duck(self, target: str) -> None:
-        await self._restore_volume(target)
         task = self._ducks.pop(target, None)
-        if task is None:
-            return
-        # A short command can end before Sonos has started the clip. Waiting gets
-        # the clip's ID, so the cancel can't miss it.
-        await self._cancel(target, await task)
+        waiting = self.live.detach(target)
+        await self._restore_volume(target)
+        await self._end_duck(target, task, waiting)
+
+    async def _end_duck(
+        self,
+        target: str,
+        task: asyncio.Task[list[str]] | None,
+        waiting: Waiting | None,
+        last: str | None = None,
+    ) -> None:
+        # A short command can end before Sonos has started the clips. Waiting
+        # gets their IDs, so the cancel can't miss them.
+        clips = list(await task) if task is not None else []
+        if last and last not in clips:
+            clips.append(last)
+        if waiting is not None and waiting.fetched_at is not None and waiting.over:
+            clips = [clip for clip in clips if clip != waiting.clip]
+        await self._cancel(target, clips)
+        if waiting is not None:
+            self.live.drop(waiting)
 
     async def _replace_duck(self, route: Route, url: str, others: bool = False) -> None:
+        if not others and await self._join(route, url):
+            return
         # Cancel first, or the reply would wait for the duck clip to end.
         # Other speakers get their volume back too, or the reply would be quiet.
         await self._clear_duck(route.target)
@@ -659,13 +700,25 @@ class Relay:
             # Another satellite is still listening.
             self._start_duck(route)
 
-    async def _cancel(self, target: str, clip_id: str | None) -> None:
-        if clip_id:
+    async def _join(self, route: Route, url: str) -> bool:
+        waiting = self.live.waiting(route.target)
+        task = self._ducks.get(route.target)
+        if waiting is None or (audio := await self.live.audio(url)) is None:
+            return False
+        if not await waiting.play(audio):
+            return self._ducks.get(route.target) is not task
+        if self._ducks.get(route.target) is task:
+            del self._ducks[route.target]
+        return True
+
+    async def _cancel(self, target: str, clips: list[str]) -> None:
+        for clip_id in reversed(clips):
             async with self._lock(target):
                 await sonos.cancel_clip(self.hass, target, clip_id)
 
     async def stop(self, entity_ids: list[str]) -> None:
         ducks = {entity_id: self._ducks.pop(entity_id, None) for entity_id in entity_ids}
+        waitings = {entity_id: self.live.detach(entity_id) for entity_id in entity_ids}
         for entity_id in entity_ids:
             self._duckers.pop(entity_id, None)
         try:
@@ -673,13 +726,14 @@ class Relay:
                 "media_player", "media_stop", {"entity_id": entity_ids}, blocking=True
             )
         finally:
+            # On Sonos, a playing announcement survives media_stop.
             for entity_id, task in ducks.items():
-                if task is not None:
-                    # Cancelling the task mid-call would leave its answer on the websocket.
-                    await task
-                async with self._lock(entity_id):
-                    # On Sonos, a playing announcement survives media_stop.
-                    await sonos.cancel_clip(self.hass, entity_id)
+                await self._end_duck(
+                    entity_id,
+                    task,
+                    waitings[entity_id],
+                    sonos.last_announce_id(self.hass, entity_id),
+                )
 
 
 def install() -> None:
@@ -688,6 +742,7 @@ def install() -> None:
     _wrap_announcements()
     _wrap_reply_finished()
     _wrap_conversation_starts()
+    _wrap_tts_options()
     volume.install()
 
 
@@ -757,6 +812,24 @@ def _wrap_reply_finished() -> None:
 
     reply_finished._tts_relay = True  # type: ignore[attr-defined]
     AssistSatelliteEntity.tts_response_finished = reply_finished
+
+
+def _wrap_tts_options() -> None:
+    original = AssistSatelliteEntity.tts_options
+    if getattr(original.fget, "_tts_relay", False):
+        return
+
+    @wraps(original.fget)
+    def tts_options(self) -> dict[str, Any] | None:
+        options = original.fget(self)
+        relay = _relay_for(self)
+        route = relay.route_for(self.entity_id) if relay is not None else None
+        if route is None or not sonos.is_sonos(self.hass, route.target):
+            return options
+        return sonos.wav_options(options)
+
+    tts_options._tts_relay = True  # type: ignore[attr-defined]
+    AssistSatelliteEntity.tts_options = property(tts_options)
 
 
 def _wrap_conversation_starts() -> None:

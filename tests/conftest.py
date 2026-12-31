@@ -1,6 +1,7 @@
 import asyncio
 import itertools
 import socket
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
@@ -68,6 +69,7 @@ class Players:
         self.stopped: list[list[str]] = []
         self.volumes: list[tuple[str, float]] = []
         self.sonos: dict[str, FakeSonos] = {}
+        self.hass = hass
 
         async def play_media(call: ServiceCall) -> None:
             data = dict(call.data)
@@ -76,7 +78,7 @@ class Players:
             for entity_id in [ids] if isinstance(ids, str) else ids:
                 if entity_id in self.sonos and data.get("announce"):
                     await self.sonos[entity_id].websocket.play_clip()
-                    self.sonos[entity_id].started_clip()
+                    self.sonos[entity_id].started_clip(self.waiting_for(data["media_content_id"]))
 
         async def media_stop(call: ServiceCall) -> None:
             self.stopped.append(list(call.data["entity_id"]))
@@ -89,8 +91,23 @@ class Players:
         hass.services.async_register("media_player", "media_stop", media_stop)
         hass.services.async_register("media_player", "volume_set", volume_set)
 
+    def waiting_for(self, url: str):
+        from custom_components.tts_relay.const import DATA_RELAY
+        from custom_components.tts_relay.live import LIVE_PATH
+
+        relay = self.hass.data.get(DATA_RELAY)
+        if relay is None or LIVE_PATH not in url:
+            return None
+        return relay.live.get(url.rsplit("/", 1)[1].removesuffix(".wav"))
+
     def urls(self) -> list[str]:
         return [p["media_content_id"] for p in self.played]
+
+
+@dataclass
+class Clip:
+    state: str
+    waiting: object | None
 
 
 class FakeWebsocket:
@@ -98,6 +115,8 @@ class FakeWebsocket:
 
     def __init__(self) -> None:
         self.cancelled: list[str] = []
+        self.rejected: list[str] = []
+        self.clips: dict[str, Clip] = {}
         self.answers = asyncio.Event()
         self.answers.set()
         self.fail_next = False
@@ -120,8 +139,44 @@ class FakeWebsocket:
 
     async def cancel_clip(self, clip_id: str):
         await self._call()
+        self.settle()
+        clip = self.clips.get(clip_id)
+        if clip is not None and clip.state not in ("active", "inactive"):
+            self.rejected.append(clip_id)
+            return {"success": False, "error": "ERROR_AUDIO_CLIP_ID_NOT_FOUND"}, {}
         self.cancelled.append(clip_id)
+        if clip is not None:
+            clip.state = "dismissed"
+            self.settle()
         return {"success": True}, {}
+
+    def start(self, clip_id: str, waiting) -> None:
+        self.settle()
+        interrupts = waiting is None
+        if interrupts:
+            for clip in self.clips.values():
+                if clip.state == "active":
+                    clip.state = "interrupted"
+        queued = not interrupts and any(clip.state == "active" for clip in self.clips.values())
+        self.clips[clip_id] = Clip("inactive" if queued else "active", waiting)
+
+    def settle(self) -> None:
+        for clip in self.clips.values():
+            waiting = clip.waiting
+            if waiting is None or clip.state in ("interrupted", "error", "dismissed"):
+                continue
+            if waiting.fetched_at is not None and waiting.over:
+                clip.state = "error"
+            elif clip.state == "inactive" and waiting._started.done() and waiting._started.result():
+                for other in self.clips.values():
+                    if other.state == "active":
+                        other.state = "interrupted"
+                clip.state = "active"
+        if not any(clip.state == "active" for clip in self.clips.values()):
+            for clip in self.clips.values():
+                if clip.state == "inactive":
+                    clip.state = "active"
+                    break
 
 
 class FakeSonos:
@@ -131,8 +186,9 @@ class FakeSonos:
         self.websocket = FakeWebsocket()
         self.last_announce_id: str | None = None
 
-    def started_clip(self) -> None:
+    def started_clip(self, waiting) -> None:
         self.last_announce_id = f"clip-{next(self._ids)}"
+        self.websocket.start(self.last_announce_id, waiting)
 
 
 @pytest.fixture

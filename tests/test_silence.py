@@ -61,7 +61,10 @@ class Engine(Provider):
                 struct.pack("<h", int(12000 * math.sin(2 * math.pi * 440 * i / 16000)))
                 for i in range(len(message) * 1600)
             ))
-        return "wav", buffer.getvalue()
+        data = buffer.getvalue()
+        if message.startswith("unsized"):  # As a streaming engine writes it.
+            data = data[:4] + struct.pack("<I", 36) + data[8:40] + bytes(4) + data[44:]
+        return "wav", data
 
 
 async def async_get_engine(hass, config, discovery_info=None):
@@ -297,6 +300,23 @@ async def _encode(wav: bytes, extension: str) -> bytes:
     )  # fmt: skip
     audio, _ = await process.communicate(wav)
     return audio
+
+
+async def test_a_feed_still_generating_can_be_closed_after_the_decode_is_abandoned(hass):
+    from contextlib import aclosing
+
+    from custom_components.tts_relay.silence import pcm_copy
+
+    mp3 = await _encode(tone(1), "mp3")
+
+    async def feed():
+        yield mp3[:2000]
+        yield mp3[2000:]
+        await asyncio.sleep(60)
+
+    decode = pcm_copy(hass, ["-f", "mp3", "-i", "pipe:0"], audio := feed(), RATE)
+    async with aclosing(audio), aclosing(decode):
+        await anext(decode)
 
 
 def no_ffmpeg(monkeypatch):
