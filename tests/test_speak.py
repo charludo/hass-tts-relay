@@ -213,3 +213,28 @@ async def test_a_failing_player_is_an_error_and_the_others_still_speak(
     assert [p["entity_id"] for p in players.played] == [THIRD_SPEAKER]
     assert f"Speaking on {SPEAKER} failed" in caplog.text
     assert f"Speaking on {OTHER_SPEAKER} failed" in caplog.text
+
+
+async def test_a_group_speaks_through_its_members(hass, players, pipeline):
+    group = "media_player.downstairs"
+    for member in (SPEAKER, OTHER_SPEAKER):
+        hass.states.async_set(member, "idle")
+    hass.states.async_set(group, "idle", {"entity_id": [SPEAKER, OTHER_SPEAKER]})
+    players.sonos[SPEAKER] = FakeSonos()
+    await setup_relay(
+        hass,
+        players,
+        [
+            {
+                "name": "Downstairs",
+                "satellites": ["assist_satellite.living_room"],
+                "target": group,
+                "volume": 0.35,
+            }
+        ],
+    )
+    await speak(hass, entity_id=group, volume=0.9)
+    assert [(p["entity_id"], p.get("extra")) for p in players.played] == [
+        (SPEAKER, {"volume": 35}),
+        (OTHER_SPEAKER, None),
+    ]

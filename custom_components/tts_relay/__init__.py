@@ -77,7 +77,9 @@ ROUTE_SCHEMA = vol.All(
             vol.Required(CONF_SATELLITES): vol.All(
                 cv.ensure_list, vol.Length(min=1), [cv.entity_domain("assist_satellite")]
             ),
-            vol.Required(CONF_TARGET): cv.entity_domain("media_player"),
+            vol.Required(CONF_TARGET): vol.All(
+                cv.ensure_list, vol.Length(min=1), [cv.entity_domain("media_player")]
+            ),
             vol.Optional(CONF_VOLUME): vol.All(vol.Coerce(float), vol.Range(min=0.0, max=1.0)),
             vol.Optional(CONF_DUCK, default=DEFAULT_DUCK): cv.boolean,
             vol.Optional(CONF_LIVE_DUCK, default=DEFAULT_LIVE_DUCK): cv.boolean,
@@ -128,7 +130,7 @@ def _route(settings: Mapping[str, Any], source: str) -> Route:
     return Route(
         name=settings[CONF_NAME],
         satellites=tuple(settings[CONF_SATELLITES]),
-        target=settings[CONF_TARGET],
+        targets=tuple(cv.ensure_list(settings[CONF_TARGET])),
         volume=settings.get(CONF_VOLUME),
         duck=settings.get(CONF_DUCK, DEFAULT_DUCK),
         live_duck=settings.get(CONF_LIVE_DUCK, DEFAULT_LIVE_DUCK),
@@ -236,7 +238,7 @@ def _yaml_route_data(route: Route) -> dict[str, Any]:
     data: dict[str, Any] = {
         CONF_NAME: route.name,
         CONF_SATELLITES: list(route.satellites),
-        CONF_TARGET: route.target,
+        CONF_TARGET: list(route.targets),
         CONF_DUCK: route.duck,
         CONF_LIVE_DUCK: route.live_duck,
         CONF_ANNOUNCEMENTS: route.announcements,

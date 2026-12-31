@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import AsyncIterator, Callable, Coroutine
+from collections.abc import AsyncIterator, Callable, Coroutine, Iterable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext
 from dataclasses import dataclass, replace
 from functools import wraps
@@ -22,7 +22,7 @@ from homeassistant.components.media_player import (
     MediaPlayerEntityFeature,
     MediaPlayerState,
 )
-from homeassistant.const import ATTR_SUPPORTED_FEATURES
+from homeassistant.const import ATTR_ENTITY_ID, ATTR_SUPPORTED_FEATURES
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
@@ -70,7 +70,7 @@ SONOS_CLIP_FORMATS = frozenset({".mp3", ".wav"})
 class Route:
     name: str
     satellites: tuple[str, ...]
-    target: str
+    targets: tuple[str, ...]
     volume: float | None = None
     duck: bool = True
     rules: tuple[str, ...] | None = None  # None: the rules that are on by default
@@ -122,7 +122,7 @@ class Relay:
         _LOGGER.info(
             "Relaying %s to %s (%s, %s)",
             ", ".join(route.satellites),
-            route.target,
+            ", ".join(route.targets),
             route.name,
             route.source,
         )
@@ -172,6 +172,29 @@ class Relay:
     def route_for(self, satellite: str) -> Route | None:
         return self._by_satellite.get(satellite)
 
+    def _speakers(self, route: Route) -> list[str]:
+        return self._expand(route.targets)
+
+    def _expand(self, entity_ids: Iterable[str], seen: set[str] | None = None) -> list[str]:
+        if seen is None:
+            seen = set()
+        speakers: list[str] = []
+        for entity_id in entity_ids:
+            if entity_id in seen:
+                continue
+            seen.add(entity_id)
+            state = self.hass.states.get(entity_id)
+            members = state.attributes.get(ATTR_ENTITY_ID) if state else None
+            if isinstance(members, list) and all(isinstance(m, str) for m in members):
+                present = [m for m in members if self.hass.states.get(m) is not None]
+                speakers += self._expand(present, seen)
+            else:
+                speakers.append(entity_id)
+        return speakers
+
+    def has_sonos(self, route: Route) -> bool:
+        return any(sonos.is_sonos(self.hass, target) for target in self._speakers(route))
+
     def rules_for(self, route: Route) -> list[Rule]:
         if route.rules is None:
             return by_priority(rule for rule in self.rules.values() if rule.default)
@@ -213,15 +236,14 @@ class Relay:
                     route, satellite, None, None, acknowledged=False, no_answer=True
                 )
                 self._play_reply(route, satellite, url)
-            case PipelineEventType.STT_VAD_END | PipelineEventType.STT_END if self._live(route):
-                self._wait_for_reply(route, satellite)
-            case (
-                PipelineEventType.STT_VAD_END
-                | PipelineEventType.STT_END
-                | PipelineEventType.RUN_END
-                | PipelineEventType.ERROR
-            ):
-                self._release(route.target, satellite)
+            case PipelineEventType.STT_VAD_END | PipelineEventType.STT_END:
+                for target in self._speakers(route):
+                    if self._live(route, target) and satellite in self._duckers.get(target, ()):
+                        self._wait_for_reply(route, target, satellite)
+                    else:
+                        self._release(satellite, target)
+            case PipelineEventType.RUN_END | PipelineEventType.ERROR:
+                self._release(satellite)
             case PipelineEventType.INTENT_PROGRESS:
                 # The agent has written enough that Home Assistant starts speaking
                 # before it's done. The satellite starts playing now, too.
@@ -272,7 +294,7 @@ class Relay:
         return reply_path(token) if silent else tts_output.get("url")
 
     def _via_wav_view(self, route: Route, token: str) -> bool:
-        return sonos.is_sonos(self.hass, route.target) and is_wav(self.hass, token)
+        return self.has_sonos(route) and is_wav(self.hass, token)
 
     def _mirror_on_satellite(self, satellite: str, token: str | None, url: str | None) -> None:
         try:
@@ -302,10 +324,11 @@ class Relay:
 
     def _play_reply(self, route: Route, satellite: str, url: str | None) -> None:
         if url is None:
-            self._release(route.target, satellite)
-        else:
-            others = self._leave(route.target, satellite)
-            self._run(self._replace_duck(route, url, others), "reply", route.target)
+            self._release(satellite)
+            return
+        for target in self._speakers(route):
+            others = self._leave(target, satellite)
+            self._run(self._replace_duck(route, target, url, others), "reply", target)
 
     @callback
     def expect_answer(self, satellite: str, expected: bool = True) -> bool:
@@ -331,7 +354,7 @@ class Relay:
         @callback
         def give_up(_now: Any) -> None:
             if self._waiting.pop(satellite, None) is not None:
-                self._release(route.target, satellite)
+                self._release(satellite)
 
         self._waiting[satellite] = async_call_later(self.hass, ANSWER_WAIT, give_up)
 
@@ -355,10 +378,12 @@ class Relay:
             if now - when < ANNOUNCEMENT_REPEAT_WINDOW
         }
         # Satellites may speak it in different voices, so the text identifies it.
-        key = (route.target, announcement.message or announcement.original_media_id)
-        if key in self._announced:
+        what = announcement.message or announcement.original_media_id
+        targets = [t for t in self._speakers(route) if (t, what) not in self._announced]
+        if not targets:
             return
-        self._announced[key] = now
+        for target in targets:
+            self._announced[(target, what)] = now
         media = announcement.media_id
         token = announcement.tts_token
         if not token and media and (stream := stream_for_url(self.hass, media)) is not None:
@@ -367,7 +392,8 @@ class Relay:
             media = self._speech_url(route, {"token": token, "url": media})
             self._check_format(route, satellite, media)
         if media and (url := self._absolute(media)) is not None:
-            self._run(self.announce(route, url), "announcement", route.target)
+            for target in targets:
+                self._run(self.announce(route, target, url), "announcement", target)
 
     @callback
     def quiet_announcement(
@@ -390,8 +416,10 @@ class Relay:
         return replace(announcement, **changes) if changes else announcement
 
     def _check_format(self, route: Route, satellite: str, tts_url: str | None) -> None:
-        if not tts_url or not sonos.is_sonos(self.hass, route.target):
+        speakers = [t for t in self._speakers(route) if sonos.is_sonos(self.hass, t)]
+        if not tts_url or not speakers:
             return
+        target = ", ".join(speakers)
         issue_id = f"{ISSUE_REPLY_FORMAT}_{satellite}"
         extension = PurePosixPath(urlparse(tts_url).path).suffix.lower()
         if not extension or extension in SONOS_CLIP_FORMATS:
@@ -404,7 +432,7 @@ class Relay:
                 "%s got %s speech, which %s can't play as an announcement. See %s",
                 satellite,
                 extension,
-                route.target,
+                target,
                 PE_DOCS_URL,
             )
         ir.async_create_issue(
@@ -417,21 +445,22 @@ class Relay:
             translation_key=ISSUE_REPLY_FORMAT,
             translation_placeholders={
                 "satellite": satellite,
-                "target": route.target,
+                "target": target,
                 "format": extension.removeprefix(".").upper(),
             },
         )
 
     def _duck(self, route: Route, satellite: str) -> None:
-        duckers = self._duckers.setdefault(route.target, set())
-        others = bool(duckers - {satellite})
-        duckers.add(satellite)
-        if others:
-            return  # Ducked already, for another satellite.
-        if sonos.is_sonos(self.hass, route.target):
-            self._start_duck(route)
-        else:
-            self._lower_volume(route.target)
+        for target in self._speakers(route):
+            duckers = self._duckers.setdefault(target, set())
+            others = bool(duckers - {satellite})
+            duckers.add(satellite)
+            if others:
+                continue  # Ducked already, for another satellite.
+            if sonos.is_sonos(self.hass, target):
+                self._start_duck(route, target)
+            else:
+                self._lower_volume(target)
 
     def _leave(self, target: str, satellite: str) -> bool:
         """Take the satellite off the target's duckers, return whether others remain."""
@@ -441,9 +470,10 @@ class Relay:
             self._duckers.pop(target, None)
         return bool(duckers)
 
-    def _release(self, target: str, satellite: str) -> None:
-        if satellite in self._duckers.get(target, ()) and not self._leave(target, satellite):
-            self._run(self._clear_duck(target), "clear_duck", target)
+    def _release(self, satellite: str, *targets: str) -> None:
+        for target in targets or list(self._duckers):
+            if satellite in self._duckers.get(target, ()) and not self._leave(target, satellite):
+                self._run(self._clear_duck(target), "clear_duck", target)
 
     def _reply_url(
         self,
@@ -460,7 +490,7 @@ class Relay:
             values = variables(
                 intent_output=intent_output,
                 satellite=satellite,
-                target=route.target,
+                target=route.targets[0],
                 tts_url=tts_url,
                 sounds=self.sounds,
                 acknowledged=acknowledged,
@@ -485,36 +515,42 @@ class Relay:
     def _run(self, coro: Coroutine[Any, Any, object], what: str, target: str) -> None:
         self.hass.async_create_background_task(coro, name=f"tts_relay.{what}[{target}]")
 
-    async def announce(self, route: Route, url: str) -> str | None:
+    async def announce(self, route: Route, target: str, url: str) -> str | None:
         """Return the ID of the Sonos clip this started, if any."""
         try:
-            return await self._announce(route, url)
+            return await self._announce(route, target, url)
         except Exception:
-            _LOGGER.exception("Playing %s on %s failed", url, route.target)
+            _LOGGER.exception("Playing %s on %s failed", url, target)
             return None
 
-    async def _announce(self, route: Route, url: str) -> str | None:
+    async def _announce(self, route: Route, target: str, url: str) -> str | None:
         data: dict[str, Any] = {
-            "entity_id": route.target,
+            "entity_id": target,
             "announce": True,
             "media_content_id": url,
             "media_content_type": "music",
         }
-        if route.volume is not None and sonos.is_sonos(self.hass, route.target):
+        if route.volume is not None and sonos.is_sonos(self.hass, target):
             data["extra"] = {"volume": round(route.volume * 100)}
-        elif self._is_music_assistant(route.target):
+        elif self._is_music_assistant(target):
             # Music Assistant plays a chime before announcements by default.
             data["extra"] = {"use_pre_announce": False}
-        async with self._lock(route.target):
-            before = sonos.last_announce_id(self.hass, route.target)
+            if route.volume is not None:
+                data["extra"]["announce_volume"] = round(route.volume * 100)
+        async with self._lock(target):
+            before = sonos.last_announce_id(self.hass, target)
             await self.hass.services.async_call("media_player", "play_media", data, blocking=True)
-            clip_id = sonos.last_announce_id(self.hass, route.target)
+            clip_id = sonos.last_announce_id(self.hass, target)
         # Unchanged means the clip didn't start.
         return clip_id if clip_id != before else None
 
     async def speak(
         self, targets: list[str], message: str, pipeline: str | None, level: float | None
     ) -> None:
+        targets = self._expand(targets)
+        if not targets:
+            _LOGGER.warning("No media player to speak on")
+            return
         for_sonos = any(sonos.is_sonos(self.hass, target) for target in targets)
         stream = speak.synthesize(self.hass, message, pipeline, for_sonos)
         seconds = await speak.duration(self.hass, stream)
@@ -535,10 +571,10 @@ class Relay:
     async def _speak_on(
         self, target: str, stream: tts.ResultStream, seconds: float | None, level: float | None
     ) -> None:
-        route = next((route for route in self.routes.values() if route.target == target), None)
+        route = next((r for r in self.routes.values() if target in self._speakers(r)), None)
         routed = route is not None
         if route is None:
-            route = Route(name=target, satellites=(), target=target, volume=level)
+            route = Route(name=target, satellites=(), targets=(target,), volume=level)
         if self._via_wav_view(route, stream.token):
             url = self._absolute(wav_path(stream.token))
         else:
@@ -547,15 +583,17 @@ class Relay:
             raise HomeAssistantError(translation_domain=DOMAIN, translation_key="no_url")
         async with (
             self._speaking.setdefault(target, asyncio.Lock()),
-            self._volume_for_speech(route, routed),
+            self._volume_for_speech(route, target, routed),
         ):
-            await self._announce(route, url)
+            await self._announce(route, target, url)
             if seconds is not None:
                 await asyncio.sleep(seconds)
 
     @asynccontextmanager
-    async def _volume_for_speech(self, route: Route, routed: bool) -> AsyncIterator[None]:
-        state = self.hass.states.get(route.target)
+    async def _volume_for_speech(
+        self, route: Route, target: str, routed: bool
+    ) -> AsyncIterator[None]:
+        state = self.hass.states.get(target)
         previous = state.attributes.get(ATTR_MEDIA_VOLUME_LEVEL) if state else None
         features = state.attributes.get(ATTR_SUPPORTED_FEATURES, 0) if state else 0
         if (
@@ -563,15 +601,16 @@ class Relay:
             or route.volume is None
             or previous is None
             or not features & MediaPlayerEntityFeature.VOLUME_SET
-            or sonos.is_sonos(self.hass, route.target)
+            or sonos.is_sonos(self.hass, target)
+            or self._is_music_assistant(target)
         ):
             yield
             return
-        await volume.set_volume(self.hass, route.target, route.volume)
+        await volume.set_volume(self.hass, target, route.volume)
         try:
             yield
         finally:
-            await volume.set_volume(self.hass, route.target, previous)
+            await volume.set_volume(self.hass, target, previous)
 
     def _lock(self, target: str) -> AbstractAsyncContextManager[Any]:
         """One websocket call at a time per Sonos speaker.
@@ -588,26 +627,25 @@ class Relay:
         entry = er.async_get(self.hass).async_get(entity_id)
         return entry is not None and entry.platform == "music_assistant"
 
-    def _start_duck(self, route: Route) -> None:
-        previous = self._ducks.pop(route.target, None)
-        old = self.live.detach(route.target)
+    def _start_duck(self, route: Route, target: str) -> None:
+        previous = self._ducks.pop(target, None)
+        old = self.live.detach(target)
 
         async def play() -> list[str]:
-            await self._end_duck(route.target, previous, old)
+            await self._end_duck(target, previous, old)
             if (url := self._absolute(DUCK_URL_PATH)) is None:
                 return []
-            clip = await self.announce(route, url)
+            clip = await self.announce(route, target, url)
             return [clip] if clip else []
 
-        self._ducks[route.target] = self.hass.async_create_background_task(
-            play(), name=f"tts_relay.duck[{route.target}]"
+        self._ducks[target] = self.hass.async_create_background_task(
+            play(), name=f"tts_relay.duck[{target}]"
         )
 
-    def _live(self, route: Route) -> bool:
-        return route.live_duck and route.duck and sonos.is_sonos(self.hass, route.target)
+    def _live(self, route: Route, target: str) -> bool:
+        return route.live_duck and route.duck and sonos.is_sonos(self.hass, target)
 
-    def _wait_for_reply(self, route: Route, satellite: str) -> None:
-        target = route.target
+    def _wait_for_reply(self, route: Route, target: str, satellite: str) -> None:
         if self.live.waiting(target) is not None or self._duckers.get(target, set()) - {satellite}:
             return
         waiting = self.live.start(target)
@@ -618,7 +656,7 @@ class Relay:
 
         async def play() -> list[str]:
             clips = await previous if previous is not None else []
-            clip = await self.announce(route, url)
+            clip = await self.announce(route, target, url)
             waiting.announced()
             waiting.clip = clip
             return [*clips, clip] if clip else clips
@@ -689,26 +727,28 @@ class Relay:
         if waiting is not None:
             self.live.drop(waiting)
 
-    async def _replace_duck(self, route: Route, url: str, others: bool = False) -> None:
-        if not others and await self._join(route, url):
+    async def _replace_duck(
+        self, route: Route, target: str, url: str, others: bool = False
+    ) -> None:
+        if not others and await self._join(target, url):
             return
         # Cancel first, or the reply would wait for the duck clip to end.
         # Other speakers get their volume back too, or the reply would be quiet.
-        await self._clear_duck(route.target)
-        await self.announce(route, url)
-        if others and sonos.is_sonos(self.hass, route.target):
+        await self._clear_duck(target)
+        await self.announce(route, target, url)
+        if others and sonos.is_sonos(self.hass, target):
             # Another satellite is still listening.
-            self._start_duck(route)
+            self._start_duck(route, target)
 
-    async def _join(self, route: Route, url: str) -> bool:
-        waiting = self.live.waiting(route.target)
-        task = self._ducks.get(route.target)
+    async def _join(self, target: str, url: str) -> bool:
+        waiting = self.live.waiting(target)
+        task = self._ducks.get(target)
         if waiting is None or (audio := await self.live.audio(url)) is None:
             return False
         if not await waiting.play(audio):
-            return self._ducks.get(route.target) is not task
-        if self._ducks.get(route.target) is task:
-            del self._ducks[route.target]
+            return self._ducks.get(target) is not task
+        if self._ducks.get(target) is task:
+            del self._ducks[target]
         return True
 
     async def _cancel(self, target: str, clips: list[str]) -> None:
@@ -717,6 +757,10 @@ class Relay:
                 await sonos.cancel_clip(self.hass, target, clip_id)
 
     async def stop(self, entity_ids: list[str], announcements_only: bool = False) -> None:
+        entity_ids = self._expand(entity_ids)
+        if not entity_ids:
+            _LOGGER.warning("No media player to stop")
+            return
         ducks = {entity_id: self._ducks.pop(entity_id, None) for entity_id in entity_ids}
         waitings = {entity_id: self.live.detach(entity_id) for entity_id in entity_ids}
         for entity_id in entity_ids:
@@ -828,7 +872,7 @@ def _wrap_tts_options() -> None:
         options = original.fget(self)
         relay = _relay_for(self)
         route = relay.route_for(self.entity_id) if relay is not None else None
-        if route is None or not sonos.is_sonos(self.hass, route.target):
+        if route is None or not relay.has_sonos(route):
             return options
         return sonos.wav_options(options)
 

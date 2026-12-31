@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Set up TTS Relay",
-        "description": "TTS Relay plays a satellite's voice replies and announcements to a media player. A route relays one or more satellites to one speaker. You can add routes now or later, from the integration's page.",
+        "description": "TTS Relay plays a satellite's voice replies and announcements to a media player. A route relays one or more satellites to one or more speakers. You can add routes now or later, from the integration's page.",
         "menu_options": {
           "add_route": "Add a route now",
           "finish": "Skip for now"
@@ -15,7 +15,7 @@
         "data": {
           "name": "Name",
           "satellites": "Satellites",
-          "target": "Speaker",
+          "target": "Speakers",
           "volume": "Reply volume",
           "duck": "Lower volume while listening",
           "live_duck": "Keep the speaker ready for the reply",
@@ -27,8 +27,8 @@
         "data_description": {
           "name": "Name of the route, like \"Living room to Sonos\".",
           "satellites": "The Assist satellites whose replies to relay. A satellite can only be in one route.",
-          "target": "Media player that plays the replies. Only players that support announcements are offered. For any other, add it to Music Assistant and pick the Music Assistant player.",
-          "volume": "(Sonos only) Volume of the replies. Leave empty to use the speaker's set volume.",
+          "target": "Media players that play the replies. Pick several to hear them on all of these at once. A media player group stands for its members. Only players that support announcements are offered. For any other, add it to Music Assistant and pick the Music Assistant player.",
+          "volume": "(Sonos and Music Assistant only) Volume of the replies. Leave empty to use the player's announcement volume.",
           "duck": "Lower whatever plays on the speaker from the start of a command until you stop speaking.",
           "live_duck": "(Sonos only) When you stop speaking, start an announcement on the speaker that waits for the reply and plays it as soon as there is one. The reply starts about 0.2 s sooner. Needs *Lower volume while listening*.",
           "announcements": "Also play the satellite's announcements on the speaker. Reply rules don't apply to these.",
@@ -41,7 +41,8 @@
     "error": {
       "name_taken": "Another route already has this name.",
       "satellite_taken": "Already in another route: {taken}",
-      "no_satellites": "Pick at least one satellite."
+      "no_satellites": "Pick at least one satellite.",
+      "no_target": "Pick at least one speaker."
     }
   },
   "config_subentries": {
@@ -57,7 +58,7 @@
           "data": {
             "name": "Name",
             "satellites": "Satellites",
-            "target": "Speaker",
+            "target": "Speakers",
             "volume": "Reply volume",
             "duck": "Lower volume while listening",
             "live_duck": "Keep the speaker ready for the reply",
@@ -69,8 +70,8 @@
           "data_description": {
             "name": "Name of the route, like \"Living room to Sonos\".",
             "satellites": "The Assist satellites whose replies to relay. A satellite can only be in one route.",
-            "target": "Media player that plays the replies. Only players that support announcements are offered. For any other, add it to Music Assistant and pick the Music Assistant player.",
-            "volume": "(Sonos only) Volume of the replies. Leave empty to use the speaker's set volume.",
+            "target": "Media players that play the replies. Pick several to hear them on all of these at once. A media player group stands for its members. Only players that support announcements are offered. For any other, add it to Music Assistant and pick the Music Assistant player.",
+            "volume": "(Sonos and Music Assistant only) Volume of the replies. Leave empty to use the player's announcement volume.",
             "duck": "Lower whatever plays on the speaker from the start of a command until you stop speaking.",
             "live_duck": "(Sonos only) When you stop speaking, start an announcement on the speaker that waits for the reply and plays it as soon as there is one. The reply starts about 0.2 s sooner. Needs *Lower volume while listening*.",
             "announcements": "Also play the satellite's announcements on the speaker. Reply rules don't apply to these.",
@@ -85,7 +86,7 @@
           "data": {
             "name": "Name",
             "satellites": "Satellites",
-            "target": "Speaker",
+            "target": "Speakers",
             "volume": "Reply volume",
             "duck": "Lower volume while listening",
             "live_duck": "Keep the speaker ready for the reply",
@@ -97,8 +98,8 @@
           "data_description": {
             "name": "Name of the route, like \"Living room to Sonos\".",
             "satellites": "The Assist satellites whose replies to relay. A satellite can only be in one route.",
-            "target": "Media player that plays the replies. Only players that support announcements are offered. For any other, add it to Music Assistant and pick the Music Assistant player.",
-            "volume": "(Sonos only) Volume of the replies. Leave empty to use the speaker's set volume.",
+            "target": "Media players that play the replies. Pick several to hear them on all of these at once. A media player group stands for its members. Only players that support announcements are offered. For any other, add it to Music Assistant and pick the Music Assistant player.",
+            "volume": "(Sonos and Music Assistant only) Volume of the replies. Leave empty to use the player's announcement volume.",
             "duck": "Lower whatever plays on the speaker from the start of a command until you stop speaking.",
             "live_duck": "(Sonos only) When you stop speaking, start an announcement on the speaker that waits for the reply and plays it as soon as there is one. The reply starts about 0.2 s sooner. Needs *Lower volume while listening*.",
             "announcements": "Also play the satellite's announcements on the speaker. Reply rules don't apply to these.",
@@ -111,7 +112,8 @@
       "error": {
         "name_taken": "Another route already has this name.",
         "satellite_taken": "Already in another route: {taken}",
-        "no_satellites": "Pick at least one satellite."
+        "no_satellites": "Pick at least one satellite.",
+        "no_target": "Pick at least one speaker."
       },
       "abort": {
         "managed_in_yaml": "This route is configured in configuration.yaml. Change it there."
@@ -175,7 +177,7 @@
         },
         "volume": {
           "name": "Volume",
-          "description": "How loud to speak, from 0 to 1. Ignored for a media player with a route, which speaks like replies do. Defaults to the media player's own volume."
+          "description": "How loud to speak, from 0 to 1. Ignored for a media player with a route, which speaks like replies do. Without it, Sonos and Music Assistant players use their announcement volume and other players keep their current volume."
         }
       }
     },

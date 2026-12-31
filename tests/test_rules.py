@@ -162,7 +162,7 @@ async def test_config_flow_rules(hass, players):
     )
     assert "Quiet on misses" in result["description_placeholders"]["rules"]
     result = await hass.config_entries.flow.async_configure(
-        result["flow_id"], {"name": "Living room", "satellites": [SAT], "target": SPEAKER}
+        result["flow_id"], {"name": "Living room", "satellites": [SAT], "target": [SPEAKER]}
     )
     assert result["type"] is FlowResultType.CREATE_ENTRY
     await hass.async_block_till_done(wait_background_tasks=True)
@@ -177,7 +177,7 @@ async def test_config_flow_rules(hass, players):
         )
         assert "Quiet on misses" in result["description_placeholders"]["rules"]
         await hass.config_entries.subentries.async_configure(
-            result["flow_id"], {"target": SPEAKER, "rules": rules}
+            result["flow_id"], {"target": [SPEAKER], "rules": rules}
         )
         await hass.async_block_till_done(wait_background_tasks=True)
 
