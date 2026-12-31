@@ -1,6 +1,7 @@
 import asyncio
 
 import aiohttp
+import pytest
 from conftest import BASE_URL, FakeSonos, setup_relay
 from homeassistant.components.assist_pipeline import PipelineEvent, PipelineEventType
 from homeassistant.data_entry_flow import FlowResultType
@@ -688,3 +689,114 @@ async def test_music_assistant_plays_replies_without_its_chime(hass, players):
     )
     await run(hass, relay, tts_end())
     assert players.played[0]["extra"] == {"use_pre_announce": False}
+
+
+def asking() -> PipelineEvent:
+    return ev(
+        PipelineEventType.INTENT_END,
+        {"intent_output": {"response": {}, "continue_conversation": True}},
+    )
+
+
+async def ask(hass, relay, ending=None):
+    await run(
+        hass,
+        relay,
+        ev(PipelineEventType.RUN_START),
+        ev(PipelineEventType.STT_VAD_END),
+        ending or asking(),
+        tts_end(),
+        ev(PipelineEventType.RUN_END),
+    )
+    relay.handle_reply_finished(SAT)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+
+async def test_sonos_stays_ducked_between_a_question_and_its_answer(hass, players):
+    sonos = players.sonos[SPEAKER] = FakeSonos()
+    relay = await setup_relay(
+        hass, players, [{"name": "Living room", "satellites": [SAT], "target": SPEAKER}]
+    )
+    await ask(hass, relay)
+    duck = BASE_URL + "/tts_relay/duck.mp3"
+    assert players.urls() == [duck, BASE_URL + TTS, duck]
+    held = sonos.last_announce_id
+
+    await run(hass, relay, ev(PipelineEventType.RUN_START))
+    assert players.urls()[3:] == []
+    await run(hass, relay, ev(PipelineEventType.STT_VAD_END))
+    assert sonos.websocket.cancelled[-1] == held
+
+
+async def test_ducked_for_an_answer_only_for_a_while(hass, players, monkeypatch):
+    monkeypatch.setattr("custom_components.tts_relay.relay.ANSWER_WAIT", 0.05)
+    sonos = players.sonos[SPEAKER] = FakeSonos()
+    relay = await setup_relay(
+        hass, players, [{"name": "Living room", "satellites": [SAT], "target": SPEAKER}]
+    )
+    await ask(hass, relay)
+    held = sonos.last_announce_id
+    await asyncio.sleep(0.1)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert sonos.websocket.cancelled[-1] == held
+
+
+async def test_no_duck_after_a_reply_that_asks_nothing(hass, players):
+    players.sonos[SPEAKER] = FakeSonos()
+    relay = await setup_relay(
+        hass, players, [{"name": "Living room", "satellites": [SAT], "target": SPEAKER}]
+    )
+    await ask(hass, relay, ending=intent_end({}))
+    assert players.urls()[-1] == BASE_URL + TTS
+
+
+async def test_announced_question_ducks_until_the_answer(hass, players):
+    players.sonos[SPEAKER] = FakeSonos()
+    relay = await setup_relay(
+        hass, players, [{"name": "Living room", "satellites": [SAT], "target": SPEAKER}]
+    )
+    relay.expect_answer(SAT)
+    relay.handle_reply_finished(SAT)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert players.urls() == [BASE_URL + "/tts_relay/duck.mp3"]
+    await run(hass, relay, ev(PipelineEventType.RUN_START))
+    assert len(players.urls()) == 1
+
+
+async def test_wraps_the_end_of_a_satellite_reply(hass, players):
+    relay = await setup_relay(
+        hass, players, [{"name": "Living room", "satellites": [SAT], "target": SPEAKER}]
+    )
+    satellite = satellite_entity(hass, SAT)
+    states = []
+    satellite._set_state = states.append
+    players.sonos[SPEAKER] = FakeSonos()
+    relay.expect_answer(SAT)
+    satellite.tts_response_finished()
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert states == ["idle"]
+    assert players.urls() == [BASE_URL + "/tts_relay/duck.mp3"]
+
+
+@pytest.mark.parametrize("running_reply_asks", [True, False])
+async def test_a_failing_second_question_leaves_the_duck_hold_as_it_was(
+    hass, players, running_reply_asks
+):
+    from homeassistant.components.assist_satellite.entity import SatelliteBusyError
+
+    players.sonos[SPEAKER] = FakeSonos()
+    relay = await setup_relay(
+        hass, players, [{"name": "Living room", "satellites": [SAT], "target": SPEAKER}]
+    )
+    satellite = satellite_entity(hass, SAT)
+    satellite._is_announcing = True
+    if running_reply_asks:
+        relay.expect_answer(SAT)
+
+    with pytest.raises(SatelliteBusyError):
+        await satellite.async_internal_ask_question(question_media_id="http://x/q.mp3")
+    relay.handle_reply_finished(SAT)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert players.urls() == ([BASE_URL + "/tts_relay/duck.mp3"] if running_reply_asks else [])
