@@ -79,19 +79,19 @@ Requires Home Assistant 2026.11 or newer.
 
 Go to **Settings** -> **Devices & services** -> **Add integration** and add **TTS Relay**.
 Add a route.
-Each route relays one or more satellites to one speaker.
+Each route relays one or more satellites to one or more speakers.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `name` | - | Name for the route. Must be unique. |
 | `satellites` | - | The `assist_satellite` entities whose replies to relay. Satellites can only be in one route. |
-| `target` | - | The media player to play replies on. Players must support announcements. If your player doesn't show up here. In that case, see the workarounds in [Limitations](#%EF%B8%8F-limitations). |
-| `volume` | - | (Sonos only) Volume of the replies. This is independent of the main volume of the Sonos. |
+| `target` | - | The media player(s) to play replies on. Players must support announcements. If yours doesn't show up here, see the workarounds in [Limitations](#%EF%B8%8F-limitations). See [Several speakers](#several-speakers). |
+| `volume` | - | (Sonos and Music Assistant only) Volume of the replies. This is independent of the main volume of the player. |
 | `duck` | `true` | Duck the normal speaker output while you are saying a voice command. See [Ducking](#-ducking). |
+| `live_duck` | `true` | (Sonos only) Do some magic that makes the reply sound about 0.2 s sooner. Requires `duck`. Experimental. See [Ducking](#-ducking). |
 | `announcements` | `true` | Also play the satellite's announcements on the speaker. Reply rules don't apply to these. |
 | `silence` | `false` | Turn the reply copies sent to the satellites into silence. Requires ffmpeg. See [Silence the satellite](#silence-the-satellite). |
 | `stream` | `false` | Start long replies from LLM agents while they're still being written. See [Start long replies early](#start-long-replies-early). |
-| `convert_to_wav` | `false` | Convert FLAC replies to WAV for the speaker. Turn this one if using both Voice PE and Sonos. Requires ffmpeg. See [Voice Preview Edition](#voice-preview-edition). |
 | `rules` | `["intent_sounds"]` | Which [reply rules](#-reply-rules) apply. |
 
 #### YAML configuration
@@ -110,17 +110,24 @@ tts_relay:
       satellites:
         - assist_satellite.living_room
         - assist_satellite.dining_room
-      target: media_player.living_room
-      volume: 0.35 # Sonos only, optional, 0-1
+      target: media_player.living_room # or a list, see Several speakers below
+      volume: 0.35 # Sonos and Music Assistant only, optional, 0-1
       duck: true # see Ducking below
+      live_duck: true # see Ducking below
       announcements: true
       silence: false # see Silence the satellite below
       stream: false # see Start long replies early below
-      convert_to_wav: false # see Voice Preview Edition below
       rules: # optional, see Reply rules below
         - intent_sounds
         - quiet_on_no_match
 ```
+
+#### Several speakers
+
+A route can play on several speakers.
+A media player group (**Settings** -> **Devices & services** -> **Helpers** -> **Group** -> **Media player group**) may also be used.
+Playback starts on all speakers at the same moment, but isn't synchronised beyond that.
+If you want to play a reply on multiple speakers and have it be in sync, consider adding those speakers to a Music Assistant group, since Music Assistant does a lot of sync magic behind the scenes.
 
 #### Silence the satellite
 
@@ -171,6 +178,7 @@ As shown in the config section above, rules are configurable per route.
 | `quiet_on_no_match` | Quiet on misses | `false` | If no intent matched what STT understood, just say nothing instead of apologising (this makes false wakes **much** less annoying!). |
 | `chime_on_success` | Chime on success | `false` | If a built-in command ran successfully, play the sound `acknowledge` instead of confirming it in words. |
 | `chime_on_error` | Chime on errors | `false` | If a built-in command ran into an error, play the sound `error` instead of the explanation/apology. |
+| `chime_on_no_answer` | Chime on no answer | `false` | If the satellite listens for the answer to a question and hears nothing, play the sound `error`. |
 
 To configure per-intent sounds, [cards](https://www.home-assistant.io/integrations/intent_script/#card) are used.
 Cards are usually used to show something on a satellite's display, but luckily, they have a "type" field, and unknown types are simply ignored.
@@ -229,7 +237,7 @@ reply: >-
 See [the Home Assistant contributors' docs](https://contributors.home-assistant.io/core/internals/conversation-api/#the-response) for details on the `response` object.
 As you can see from the example above, you can use the same Jinja shortcuts as everywhere else in Home Assistant to make decisions on what, if anything, to play.
 
-The `reply` field is a template. It has access to the `response` (i.e. the original intent response object), `speech`, `error_code`, `card` (the `tts_relay` card, or none), `acknowledged` (Home Assistant replaced the speech with its own beep), `sounds`, `satellite`, `target`, `tts_url` and `intent_output`, and renders to:
+The `reply` field is a template. It has access to the `response` (i.e. the original intent response object), `speech`, `error_code`, `card` (the `tts_relay` card, or none), `acknowledged` (Home Assistant replaced the speech with its own beep), `no_answer` (the satellite listened for the answer to a question and heard nothing; rules see it without a response), `sounds`, `satellite`, `target` (the route's first configured target), `tts_url` and `intent_output`, and renders to:
 
 - nothing: no opinion, the next rule decides;
 - `drop`: play nothing;
@@ -258,6 +266,11 @@ If the volume is changed while it's lowered, e.g. by a voice command on another 
 For Sonos, there's a slightly nicer solution, where we just "announce" a silent audio clip.
 The reason this only works for Sonos is because the other player integrations don't allow us to cancel an announcement mid-way, so you'd be stuck with the ducking for a fixed amount of time.
 
+On Sonos, `live_duck` (on by default) uses a different mode to play the reply to shave about 200ms from the time it takes to play a reply.
+Internally, Sonos buffers a stream before playing it.
+With `live_duck`, we immediately open that stream and play empty into it, then mux in TTS output when it becomes available.
+This isn't exactly intended by Sonos, so the option can be disabled, but at least in my testing, it has been working flawlessly, and with noticeable less latency.
+
 &#160;
 
 ### 🔈 Sonos troubleshooting
@@ -274,56 +287,10 @@ The announcements will then play instantly, without waiting for that timeout.
 
 &#160;
 
-### Voice Preview Edition
-
-Satellites have the power to tell Home Assistant which audio format they want their replies in.
-Wyoming satellites like LVA ask for WAV, but the Home Assistant Voice PE asks for FLAC.
-Sonos speakers only play MP3 and WAV as announcements, flac fails to play.
-The Sonos log just says *"AudioClip announce only supports MP3 and WAV"*.
-TTS Relay shows a warning under **Settings** -> **Repairs** when this happens.
-Other speakers play FLAC just fine.
-
-To fix it, turn on the route's `convert_to_wav` option.
-TTS Relay then converts FLAC replies to WAV on the fly.
-This needs ffmpeg, like `silence` does, and (usually) adds less than 100ms of latency to the pipeline.
-
-Alternatively, you can make the Voice PE ask for WAV in the first place.
-That saves the conversion, but it's only worth it if you are bothered by the latency mentioned above.
-This means taking control of the Voice PE's firmware.
-Adopt it in the [ESPHome Device Builder](https://esphome.io/guides/getting_started_hassio/), then override the format of its media player's announcement pipeline:
-
-```yaml
-# The config ESPHome created when you adopted the Voice PE
-packages:
-  Nabu Casa.Home Assistant Voice PE: github://esphome/home-assistant-voice-pe/home-assistant-voice.yaml
-
-media_player:
-  - id: !extend external_media_player
-    announcement_pipeline:
-      format: WAV # was FLAC
-      # The rest as in the Voice PE's own config (firmware 26.9.0):
-      num_channels: 1
-      sample_rate: 48000
-      speaker: announcement_resampling_speaker
-      sources:
-        - audio_file_announcement_source
-        - http_announcement_source
-```
-
-If a newer Voice PE firmware changes these, copy the `announcement_pipeline` of [its config](https://github.com/esphome/home-assistant-voice-pe/blob/main/home-assistant-voice.yaml) and change only `format`.
-
-Install the firmware, then ask the Voice PE something.
-
-> [!WARNING]
-> Once adopted, the Voice PE no longer gets firmware updates from Nabu Casa automatically!
-> You have to install them yourself from the ESPHome Device Builder.
-
-&#160;
-
 ### 🔍 Actions
 
-TTS Relay comes with two helper actions.
-Both can be called from **Settings** -> **Developer tools** -> **Actions** -> search for `TTS Relay`.
+TTS Relay comes with three helper actions.
+All three can be called from **Settings** -> **Developer tools** -> **Actions** -> search for `TTS Relay`.
 They also work from automations and scripts.
 
 #### `tts_relay.stop`
@@ -337,6 +304,30 @@ data:
   entity_id: media_player.living_room
 ```
 
+On Sonos, set `announcements_only: true` to stop only the announcements and leave the music playing.
+Other media players only get a ducked volume back, as they have no separate announcements to stop.
+
+#### `tts_relay.speak`
+
+Speaks a message on media players in the voice of an Assist pipeline, the same way the relay plays a reply: as an announcement, with the same format handling.
+The action returns once the speech has finished playing on all media players, so scripts can continue with what comes after.
+Media players speak at the same time, and one media player speaks one message at a time.
+
+```yaml
+action: tts_relay.speak
+data:
+  entity_id: media_player.living_room
+  message: "Dinner is ready."
+  pipeline: Home Assistant # optional, defaults to the preferred pipeline
+  volume: 0.4 # optional
+```
+
+- `pipeline` is the name or ID of an Assist pipeline. Its text-to-speech engine, language and voice are used, exactly like a satellite does for its announcements. Without it, the preferred pipeline speaks.
+- A media player with a route plays like a reply does: the route's volume applies to Sonos and Music Assistant players only, and `volume` is ignored. A media player without a route speaks at `volume`, or without it at the player's announcement volume (Sonos and Music Assistant) or its current volume (other players): Sonos and Music Assistant players take the volume with the announcement, other players get it set for the duration of the speech and then restored.
+- The end of the speech is known from the length of the audio, since announcements don't report when they end. The length is read by decoding the audio with ffmpeg. Without ffmpeg, the format's header gives it, which for MP3 is only an estimate. If the length is unknown, the action returns as soon as the announcement started.
+  Players other than Sonos only report that the announcement started once play_media returns, so the end of the speech, and the volume restore, are timed from there.
+- An unknown pipeline, or a pipeline whose text-to-speech engine is gone, is an error.
+
 #### `tts_relay.reload`
 
 Reads the reply rules and sounds again.
@@ -348,8 +339,8 @@ Reads the reply rules and sounds again.
 - Only speakers that support announcements (Sonos, Music Assistant, ESPHome, Squeezebox, Bang & Olufsen, OwnTone).
   **For any other (Cast, AirPlay, DLNA, ...),** a workaround is to add that speaker to [Music Assistant](https://music-assistant.io) and pick the `media_player` entity Music Assistant creates for it instead.
   This is because Music Assistant implements announcements for these, and I didn't want to reinvent the wheel here.
-- One speaker per satellite.
-- Sonos only plays MP3 and WAV replies. For satellites asking for FLAC, like the Voice PE, turn on `convert_to_wav` (see [Voice Preview Edition](#voice-preview-edition)).
+- Several speakers of one route start at the same moment but aren't synchronised further (see [Several speakers](#several-speakers)).
+- Sonos only plays MP3 and WAV replies. Replies to Sonos routes are asked for as WAV automatically (see [Voice Preview Edition](#voice-preview-edition)).
 - Announcements repeated within 5 seconds get dropped (because we need to deduplicate announcements going to multiple satellites that are TTS Relay-routed to a single speaker).
 - Pre-announcement chimes are dropped without replacement, due to wildly varying behavior on different speakers how multiple announcements in quick successions are handled.
 
