@@ -12,6 +12,7 @@ from test_silence import (  # noqa: F401 - hass and tone_tts_integration are fix
     decode,
     fetch,
     hass,
+    no_ffmpeg,
     read,
     reply,
     start,
@@ -25,13 +26,50 @@ def format_issue(hass):
     return ir.async_get(hass).async_get_issue("tts_relay", f"reply_format_{SAT}")
 
 
-async def test_a_flac_reply_sonos_cannot_play_raises_a_repair(hass, players):
+async def test_sonos_gets_a_flac_reply_as_wav_and_the_satellite_keeps_flac(hass, players):
+    players.sonos[SPEAKER] = FakeSonos()
+    relay = await setup_relay(hass, players, [ROUTE])
+    stream = reply(hass, "flac")
+    await start(hass, relay, stream)
+    url = players.urls()[-1]  # After the duck clip.
+    assert url == f"{BASE_URL}/api/tts_relay/wav/{stream.token}.wav"
+    assert format_issue(hass) is None
+    audio = (await fetch(hass, url))[1]
+    assert audio[:4] == b"RIFF" and audio[8:12] == b"WAVE"
+    seconds, loudest = await decode(audio)
+    assert loudest > 10000
+    assert seconds == pytest.approx(2.0, abs=0.1)
+    assert (await read(stream))[:4] == b"fLaC"
+
+
+@pytest.mark.parametrize("convert", [True, False])
+async def test_other_players_get_wav_only_when_the_route_says_so(hass, players, convert):
+    relay = await setup_relay(hass, players, [{**ROUTE, "convert_to_wav": convert}])
+    stream = reply(hass, "flac")
+    await start(hass, relay, stream)
+    expected = f"/api/tts_relay/wav/{stream.token}.wav" if convert else stream.url
+    assert players.urls() == [BASE_URL + expected]
+
+
+async def test_without_ffmpeg_sonos_gets_the_flac_and_a_repair_says_why(hass, players, monkeypatch):
+    no_ffmpeg(monkeypatch)
     players.sonos[SPEAKER] = FakeSonos()
     relay = await setup_relay(hass, players, [ROUTE])
     stream = reply(hass, "flac")
     await start(hass, relay, stream)
     assert players.urls()[-1] == BASE_URL + stream.url
     assert format_issue(hass) is not None
+
+
+async def test_the_original_when_the_conversion_fails_after_all(hass, players, monkeypatch):
+    relay = await setup_relay(hass, players, [{**ROUTE, "convert_to_wav": True}])
+    stream = reply(hass, "flac")
+    await start(hass, relay, stream)
+    [url] = players.urls()
+    no_ffmpeg(monkeypatch)  # E.g. uninstalled since.
+    status, audio = await fetch(hass, url)
+    assert status == 200
+    assert audio[:4] == b"fLaC"
 
 
 @pytest.mark.parametrize("extension", ["wav", "mp3"])

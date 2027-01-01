@@ -5,6 +5,7 @@ import logging
 import posixpath
 import shutil
 from collections.abc import AsyncGenerator, AsyncIterator
+from contextlib import aclosing
 from datetime import timedelta
 from pathlib import Path, PurePosixPath
 from urllib.parse import urlencode, urlparse
@@ -74,12 +75,18 @@ def stream_for_url(hass: HomeAssistant, url: str) -> tts.ResultStream | None:
     return None
 
 
-def is_wav(hass: HomeAssistant, token: str | None) -> bool:
+def via_wav(hass: HomeAssistant, token: str | None) -> bool:
+    """Whether a speaker that needs WAV gets this reply from the WAV view.
+
+    WAV replies do, to stream even when their length is unknown. MP3 replies never do.
+    """
     try:
         stream = tts.async_get_stream(hass, token) if token else None
     except KeyError:  # No text-to-speech set up.
         return False
-    return stream is not None and stream.extension == "wav"
+    if stream is None:
+        return False
+    return stream.extension == "wav" or (stream.extension != "mp3" and ffmpeg_ok(hass))
 
 
 def silence_stream(hass: HomeAssistant, token: str | None) -> bool:
@@ -200,6 +207,14 @@ async def unbounded_wav(audio: AsyncIterator[bytes]) -> AsyncGenerator[bytes]:
         header = None
     if header:
         yield header
+
+
+async def wav_copy(
+    hass: HomeAssistant, audio: AsyncIterator[bytes], extension: str
+) -> AsyncGenerator[bytes]:
+    """The audio as WAV, as it comes in."""
+    async for chunk in _ffmpeg(hass, ["-f", extension, "-i", "pipe:0"], audio, "wav", silent=False):
+        yield chunk
 
 
 async def _silent_wav(audio: AsyncIterator[bytes]) -> AsyncGenerator[bytes]:
@@ -330,14 +345,28 @@ class WavView(ReplyView):
         return web.Response(content_type=CONTENT_TYPES["wav"])
 
     async def get(self, request: web.Request, name: str) -> web.StreamResponse:
-        stream = self._stream(name.removesuffix(".wav"))
-        response = web.StreamResponse()
-        response.content_type = CONTENT_TYPES["wav"]
-        await response.prepare(request)
-        async for chunk in unbounded_wav(tts.ResultStream.async_stream_result(stream)):
-            await response.write(chunk)
-        await response.write_eof()
-        return response
+        token = name.removesuffix(".wav")
+        stream = self._stream(token)
+        real = tts.ResultStream.async_stream_result
+        if stream.extension == "wav":
+            audio = unbounded_wav(real(stream))
+        else:
+            audio = wav_copy(self.hass, real(stream), stream.extension)
+        async with aclosing(audio):
+            try:
+                first = await anext(audio, b"")
+            except SilenceError as err:
+                # Rather the original than nothing; some speakers may cope.
+                _LOGGER.warning("Can't convert the reply to WAV: %s", err)
+                return await super().get(request, token)
+            response = web.StreamResponse()
+            response.content_type = CONTENT_TYPES["wav"]
+            await response.prepare(request)
+            await response.write(first)
+            async for chunk in audio:
+                await response.write(chunk)
+            await response.write_eof()
+            return response
 
 
 class SilentView(HomeAssistantView):

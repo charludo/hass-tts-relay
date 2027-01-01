@@ -428,21 +428,15 @@ async def test_yaml_routes_must_be_distinct(hass):
             CONFIG_SCHEMA({"tts_relay": {"routes": routes}})
 
 
-@pytest.mark.parametrize("value", [True, False])
-async def test_an_old_convert_to_wav_in_yaml_is_ignored(hass, players, caplog, value):
-    relay = await setup_relay(hass, players, [{**BOTH, "convert_to_wav": value}])
-    assert relay.route_for(SAT) is not None
-    assert "convert_to_wav" in caplog.text
-
-
-async def test_an_old_convert_to_wav_in_a_ui_route_is_ignored(hass, players):
-    relay = await setup_relay(hass, players)
+async def test_convert_to_wav_is_a_route_option_in_yaml_and_the_ui(hass, players):
+    relay = await setup_relay(hass, players, [{**BOTH, "convert_to_wav": True}])
+    assert relay.route_for(SAT).convert_to_wav is True
     await start_setup(hass, "finish")
     await settle(hass)
-    data = {"name": "Old", "satellites": [SAT], "target": SPEAKER, "convert_to_wav": True}
-    add_subentry(hass, "old", data)
+    data = {"name": "Ui", "satellites": [OTHER_SAT], "target": SPEAKER, "convert_to_wav": True}
+    add_subentry(hass, "ui", data)
     await settle(hass)
-    assert relay.route_for(SAT).source == "ui"
+    assert relay.route_for(OTHER_SAT).convert_to_wav is True
 
 
 async def start_setup(hass, choice):

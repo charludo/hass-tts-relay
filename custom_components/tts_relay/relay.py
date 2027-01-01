@@ -44,12 +44,12 @@ from .const import (
 from .live import Live, Waiting
 from .rules import Rule, by_priority, decide, variables
 from .silence import (
-    is_wav,
     local_file,
     reply_path,
     silence_stream,
     silent_url,
     stream_for_url,
+    via_wav,
     wav_path,
 )
 
@@ -77,6 +77,7 @@ class Route:
     announcements: bool = True
     silence: bool = False  # the satellites play a silent copy of what they'd play
     stream: bool = False  # play streamed (LLM) replies while they're being written
+    convert_to_wav: bool = False  # for MP3/WAV-only speakers that aren't core Sonos
     live_duck: bool = True
     source: str = "ui"
 
@@ -148,22 +149,29 @@ class Relay:
     @callback
     def _check_ffmpeg(self) -> None:
         """Raise a repair while a route has an option on that ffmpeg is missing for."""
-        routes = sorted(route.name for route in self.routes.values() if route.silence)
+        routes = sorted(
+            route.name for route in self.routes.values() if route.silence or route.convert_to_wav
+        )
         if self.ffmpeg_ok or not routes:
             ir.async_delete_issue(self.hass, DOMAIN, ISSUE_NEEDS_FFMPEG)
             return
+        docs_url = (
+            SILENCE_DOCS_URL
+            if any(route.silence for route in self.routes.values())
+            else PE_DOCS_URL
+        )
         if ir.async_get(self.hass).async_get_issue(DOMAIN, ISSUE_NEEDS_FFMPEG) is None:
             _LOGGER.warning(
-                "ffmpeg isn't available, so %s can't silence the satellites. See %s",
+                "ffmpeg isn't available, so %s can't silence or convert. See %s",
                 ", ".join(routes),
-                SILENCE_DOCS_URL,
+                docs_url,
             )
         ir.async_create_issue(
             self.hass,
             DOMAIN,
             ISSUE_NEEDS_FFMPEG,
             is_fixable=False,
-            learn_more_url=SILENCE_DOCS_URL,
+            learn_more_url=docs_url,
             severity=ir.IssueSeverity.WARNING,
             translation_key=ISSUE_NEEDS_FFMPEG,
             translation_placeholders={"routes": ", ".join(routes)},
@@ -294,7 +302,10 @@ class Relay:
         return reply_path(token) if silent else tts_output.get("url")
 
     def _via_wav_view(self, route: Route, token: str) -> bool:
-        return self.has_sonos(route) and is_wav(self.hass, token)
+        return self._needs_wav(route) and via_wav(self.hass, token)
+
+    def _needs_wav(self, route: Route) -> bool:
+        return route.convert_to_wav or self.has_sonos(route)
 
     def _mirror_on_satellite(self, satellite: str, token: str | None, url: str | None) -> None:
         try:
@@ -551,8 +562,8 @@ class Relay:
         if not targets:
             _LOGGER.warning("No media player to speak on")
             return
-        for_sonos = any(sonos.is_sonos(self.hass, target) for target in targets)
-        stream = speak.synthesize(self.hass, message, pipeline, for_sonos)
+        wav = any(self._needs_wav(self._speak_route(target)[0]) for target in targets)
+        stream = speak.synthesize(self.hass, message, pipeline, wav)
         seconds = await speak.duration(self.hass, stream)
         if seconds is None:
             _LOGGER.warning("Can't tell how long the speech is, not waiting for it to end")
@@ -568,13 +579,16 @@ class Relay:
         if errors:
             raise errors[0]
 
+    def _speak_route(self, target: str, level: float | None = None) -> tuple[Route, bool]:
+        route = next((r for r in self.routes.values() if target in self._speakers(r)), None)
+        if route is not None:
+            return route, True
+        return Route(name=target, satellites=(), targets=(target,), volume=level), False
+
     async def _speak_on(
         self, target: str, stream: tts.ResultStream, seconds: float | None, level: float | None
     ) -> None:
-        route = next((r for r in self.routes.values() if target in self._speakers(r)), None)
-        routed = route is not None
-        if route is None:
-            route = Route(name=target, satellites=(), targets=(target,), volume=level)
+        route, routed = self._speak_route(target, level)
         if self._via_wav_view(route, stream.token):
             url = self._absolute(wav_path(stream.token))
         else:

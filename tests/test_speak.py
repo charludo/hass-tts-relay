@@ -238,3 +238,22 @@ async def test_a_group_speaks_through_its_members(hass, players, pipeline):
         (SPEAKER, {"volume": 35}),
         (OTHER_SPEAKER, None),
     ]
+
+
+async def test_convert_to_wav_gives_any_player_the_speech_as_wav(hass, players, pipeline):
+    await setup_relay(
+        hass,
+        players,
+        [
+            {
+                "name": "Clips",
+                "satellites": ["assist_satellite.living_room"],
+                "target": SPEAKER,
+                "convert_to_wav": True,
+            }
+        ],
+    )
+    await speak(hass)
+    [url] = players.urls()
+    assert url.startswith(BASE_URL + "/api/tts_relay/wav/")
+    assert (await fetch(hass, url))[1][:4] == b"RIFF"

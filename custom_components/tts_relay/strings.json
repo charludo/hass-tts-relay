@@ -22,6 +22,7 @@
           "announcements": "Relay announcements",
           "silence": "Silence the satellites",
           "stream": "Start long replies early",
+          "convert_to_wav": "Convert replies to WAV",
           "rules": "Reply rules"
         },
         "data_description": {
@@ -34,6 +35,7 @@
           "announcements": "Also play the satellite's announcements on the speaker. Reply rules don't apply to these.",
           "silence": "Silence reply copies sent to the satellite. LED animations keep working.",
           "stream": "With a conversation agent that streams, like most LLM ones, start playing a long reply while it's still being written, as the satellite does. **Rules that look at the response can't apply to these replies.**",
+          "convert_to_wav": "Turn this on if the speaker only plays MP3 and WAV but TTS Relay doesn't know it, like a Sonos player from another integration. It then gets FLAC and other replies as WAV, converted on the fly. Sonos players of the built-in integration get this automatically. Needs ffmpeg.",
           "rules": "Rules for further altering responses. Custom rules should go into config/tts_relay/rules/"
         }
       }
@@ -65,6 +67,7 @@
             "announcements": "Relay announcements",
             "silence": "Silence the satellites",
             "stream": "Start long replies early",
+            "convert_to_wav": "Convert replies to WAV",
             "rules": "Reply rules"
           },
           "data_description": {
@@ -77,6 +80,7 @@
             "announcements": "Also play the satellite's announcements on the speaker. Reply rules don't apply to these.",
             "silence": "Silence reply copies sent to the satellite. LED animations keep working.",
             "stream": "With a conversation agent that streams, like most LLM ones, start playing a long reply while it's still being written, as the satellite does. **Rules that look at the response can't apply to these replies.**",
+            "convert_to_wav": "Turn this on if the speaker only plays MP3 and WAV but TTS Relay doesn't know it, like a Sonos player from another integration. It then gets FLAC and other replies as WAV, converted on the fly. Sonos players of the built-in integration get this automatically. Needs ffmpeg.",
             "rules": "Rules for further altering responses. Custom rules should go into config/tts_relay/rules/"
           }
         },
@@ -93,6 +97,7 @@
             "announcements": "Relay announcements",
             "silence": "Silence the satellites",
             "stream": "Start long replies early",
+            "convert_to_wav": "Convert replies to WAV",
             "rules": "Reply rules"
           },
           "data_description": {
@@ -105,6 +110,7 @@
             "announcements": "Also play the satellite's announcements on the speaker. Reply rules don't apply to these.",
             "silence": "Silence reply copies sent to the satellite. LED animations keep working.",
             "stream": "With a conversation agent that streams, like most LLM ones, start playing a long reply while it's still being written, as the satellite does. **Rules that look at the response can't apply to these replies.**",
+            "convert_to_wav": "Turn this on if the speaker only plays MP3 and WAV but TTS Relay doesn't know it, like a Sonos player from another integration. It then gets FLAC and other replies as WAV, converted on the fly. Sonos players of the built-in integration get this automatically. Needs ffmpeg.",
             "rules": "Rules for further altering responses. Custom rules should go into config/tts_relay/rules/"
           }
         }
@@ -123,11 +129,11 @@
   "issues": {
     "reply_format": {
       "title": "{target} can't play replies from {satellite}",
-      "description": "A reply from {satellite} came as {format}, which {target} can't play as an announcement: Sonos speakers only play MP3 and WAV.\n\nTTS Relay already asks for WAV replies on routes to a Sonos, so this only happens when the reply comes in another format anyway. This message goes away after the next reply from {satellite} that {target} can play."
+      "description": "A reply from {satellite} came as {format}, which {target} can't play as an announcement: Sonos speakers only play MP3 and WAV.\n\nTTS Relay converts spoken replies to WAV for the speaker, which needs ffmpeg. Other sounds, like announcement files, aren't converted. This message goes away after the next reply from {satellite} that {target} can play."
     },
     "needs_ffmpeg": {
-      "title": "Silencing the satellites needs ffmpeg",
-      "description": "{routes} use *Silence the satellites*, but ffmpeg isn't available. TTS Relay needs it for that, so for now the satellites are heard. Everything else keeps working.\n\nHome Assistant normally comes with ffmpeg. If yours doesn't, install it, or set the path to it in the FFmpeg integration, and restart Home Assistant. This message goes away once ffmpeg is found, or once no route silences its satellites."
+      "title": "Some route options need ffmpeg",
+      "description": "{routes} use *Silence the satellites* or *Convert replies to WAV*, but ffmpeg isn't available. Without it, satellites of routes that silence them are heard, and routes that convert relay spoken replies in their original format. Everything else keeps working.\n\nHome Assistant normally comes with ffmpeg. If yours doesn't, install it, or set the path to it in the FFmpeg integration, and restart Home Assistant. This message goes away once ffmpeg is found, or once no route has these options on."
     }
   },
   "exceptions": {
