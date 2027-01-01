@@ -13,7 +13,6 @@ from homeassistant.components.assist_pipeline import (
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 
-from . import sonos
 from .const import DOMAIN
 from .silence import SilenceError, ffmpeg_ok, seconds_of
 
@@ -48,7 +47,7 @@ def synthesize(
         )
     options = {} if resolved.tts_voice is None else {tts.ATTR_VOICE: resolved.tts_voice}
     if wav:
-        options = sonos.wav_options(options)
+        options = {**options, tts.ATTR_PREFERRED_FORMAT: "wav"}
     stream = tts.async_create_stream(
         hass, engine=engine, language=resolved.tts_language, options=options
     )
