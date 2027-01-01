@@ -35,6 +35,7 @@ from .const import (
     CONF_YAML,
     DATA_RELAY,
     DEFAULT_ANNOUNCEMENTS,
+    DEFAULT_CONVERT_TO_WAV,
     DEFAULT_DUCK,
     DEFAULT_LIVE_DUCK,
     DEFAULT_SILENCE,
@@ -69,26 +70,24 @@ def _distinct(routes: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return routes
 
 
-ROUTE_SCHEMA = vol.All(
-    cv.removed(CONF_CONVERT_TO_WAV, raise_if_present=False),
-    vol.Schema(
-        {
-            vol.Required(CONF_NAME): cv.string,
-            vol.Required(CONF_SATELLITES): vol.All(
-                cv.ensure_list, vol.Length(min=1), [cv.entity_domain("assist_satellite")]
-            ),
-            vol.Required(CONF_TARGET): vol.All(
-                cv.ensure_list, vol.Length(min=1), [cv.entity_domain("media_player")]
-            ),
-            vol.Optional(CONF_VOLUME): vol.All(vol.Coerce(float), vol.Range(min=0.0, max=1.0)),
-            vol.Optional(CONF_DUCK, default=DEFAULT_DUCK): cv.boolean,
-            vol.Optional(CONF_LIVE_DUCK, default=DEFAULT_LIVE_DUCK): cv.boolean,
-            vol.Optional(CONF_RULES): [cv.slug],
-            vol.Optional(CONF_ANNOUNCEMENTS, default=DEFAULT_ANNOUNCEMENTS): cv.boolean,
-            vol.Optional(CONF_SILENCE, default=DEFAULT_SILENCE): cv.boolean,
-            vol.Optional(CONF_STREAM, default=DEFAULT_STREAM): cv.boolean,
-        }
-    ),
+ROUTE_SCHEMA = vol.Schema(
+    {
+        vol.Required(CONF_NAME): cv.string,
+        vol.Required(CONF_SATELLITES): vol.All(
+            cv.ensure_list, vol.Length(min=1), [cv.entity_domain("assist_satellite")]
+        ),
+        vol.Required(CONF_TARGET): vol.All(
+            cv.ensure_list, vol.Length(min=1), [cv.entity_domain("media_player")]
+        ),
+        vol.Optional(CONF_VOLUME): vol.All(vol.Coerce(float), vol.Range(min=0.0, max=1.0)),
+        vol.Optional(CONF_DUCK, default=DEFAULT_DUCK): cv.boolean,
+        vol.Optional(CONF_LIVE_DUCK, default=DEFAULT_LIVE_DUCK): cv.boolean,
+        vol.Optional(CONF_RULES): [cv.slug],
+        vol.Optional(CONF_ANNOUNCEMENTS, default=DEFAULT_ANNOUNCEMENTS): cv.boolean,
+        vol.Optional(CONF_SILENCE, default=DEFAULT_SILENCE): cv.boolean,
+        vol.Optional(CONF_STREAM, default=DEFAULT_STREAM): cv.boolean,
+        vol.Optional(CONF_CONVERT_TO_WAV, default=DEFAULT_CONVERT_TO_WAV): cv.boolean,
+    }
 )
 
 CONFIG_SCHEMA = vol.Schema(
@@ -138,6 +137,7 @@ def _route(settings: Mapping[str, Any], source: str) -> Route:
         announcements=settings.get(CONF_ANNOUNCEMENTS, DEFAULT_ANNOUNCEMENTS),
         silence=settings.get(CONF_SILENCE, DEFAULT_SILENCE),
         stream=settings.get(CONF_STREAM, DEFAULT_STREAM),
+        convert_to_wav=settings.get(CONF_CONVERT_TO_WAV, DEFAULT_CONVERT_TO_WAV),
         source=source,
     )
 
@@ -244,6 +244,7 @@ def _yaml_route_data(route: Route) -> dict[str, Any]:
         CONF_ANNOUNCEMENTS: route.announcements,
         CONF_SILENCE: route.silence,
         CONF_STREAM: route.stream,
+        CONF_CONVERT_TO_WAV: route.convert_to_wav,
         CONF_YAML: True,
     }
     if route.volume is not None:

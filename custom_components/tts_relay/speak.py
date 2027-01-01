@@ -36,7 +36,7 @@ def resolve_pipeline(hass: HomeAssistant, pipeline: str | None) -> Pipeline:
 
 
 def synthesize(
-    hass: HomeAssistant, message: str, pipeline: str | None, for_sonos: bool
+    hass: HomeAssistant, message: str, pipeline: str | None, wav: bool
 ) -> tts.ResultStream:
     resolved = resolve_pipeline(hass, pipeline)
     engine = tts.async_resolve_engine(hass, resolved.tts_engine)
@@ -47,7 +47,7 @@ def synthesize(
             translation_placeholders={"pipeline": resolved.name},
         )
     options = {} if resolved.tts_voice is None else {tts.ATTR_VOICE: resolved.tts_voice}
-    if for_sonos:
+    if wav:
         options = sonos.wav_options(options)
     stream = tts.async_create_stream(
         hass, engine=engine, language=resolved.tts_language, options=options
