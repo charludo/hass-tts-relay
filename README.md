@@ -92,6 +92,7 @@ Each route relays one or more satellites to one or more speakers.
 | `announcements` | `true` | Also play the satellite's announcements on the speaker. Reply rules don't apply to these. |
 | `silence` | `false` | Turn the reply copies sent to the satellites into silence. Requires ffmpeg. See [Silence the satellite](#silence-the-satellite). |
 | `stream` | `false` | Start long replies from LLM agents while they're still being written. See [Start long replies early](#start-long-replies-early). |
+| `convert_to_wav` | `false` | Force output conversion to wav for the speaker. Some satellites request formats (e.g. Voice PE requesting FLAC) that some players can't play. Requires ffmpeg. See [Voice Preview Edition](#voice-preview-edition). |
 | `rules` | `["intent_sounds"]` | Which [reply rules](#-reply-rules) apply. |
 
 #### YAML configuration
@@ -117,6 +118,7 @@ tts_relay:
       announcements: true
       silence: false # see Silence the satellite below
       stream: false # see Start long replies early below
+      convert_to_wav: false # see Voice Preview Edition below
       rules: # optional, see Reply rules below
         - intent_sounds
         - quiet_on_no_match
@@ -287,6 +289,22 @@ The announcements will then play instantly, without waiting for that timeout.
 
 &#160;
 
+### Voice Preview Edition
+
+Satellites tell Home Assistant which audio format they want their replies in.
+Wyoming satellites like LVA ask for WAV, but the Home Assistant Voice PE asks for FLAC, and can't play WAV announcements without a firmware change.
+Sonos speakers only play MP3 and WAV as announcements, and the Sonos log just says *"AudioClip announce only supports MP3 and WAV"*.
+Other speakers play FLAC just fine.
+
+With `convert_to_wav`, the satellite keeps getting the format it asks for, and TTS Relay converts the spoken reply to WAV for the speaker only.
+That happens automatically for Sonos players of the built-in integration.
+For any other speaker that only plays MP3 and WAV, like Sonos players from a custom integration, turn on the route's `convert_to_wav` option.
+MP3 and WAV replies are never converted, and neither are other sounds, like announcement files.
+Converting needs ffmpeg and (usually) adds less than 100ms of latency.
+Without ffmpeg, a Sonos gets the FLAC and TTS Relay shows a warning under **Settings** -> **Repairs**.
+
+&#160;
+
 ### 🔍 Actions
 
 TTS Relay comes with three helper actions.
@@ -340,7 +358,7 @@ Reads the reply rules and sounds again.
   **For any other (Cast, AirPlay, DLNA, ...),** a workaround is to add that speaker to [Music Assistant](https://music-assistant.io) and pick the `media_player` entity Music Assistant creates for it instead.
   This is because Music Assistant implements announcements for these, and I didn't want to reinvent the wheel here.
 - Several speakers of one route start at the same moment but aren't synchronised further (see [Several speakers](#several-speakers)).
-- Sonos only plays MP3 and WAV replies. Replies to Sonos routes are asked for as WAV automatically (see [Voice Preview Edition](#voice-preview-edition)).
+- Sonos only plays MP3 and WAV replies. TTS Relay converts other replies, like the Voice PE's FLAC, to WAV for them (see [Voice Preview Edition](#voice-preview-edition)).
 - Announcements repeated within 5 seconds get dropped (because we need to deduplicate announcements going to multiple satellites that are TTS Relay-routed to a single speaker).
 - Pre-announcement chimes are dropped without replacement, due to wildly varying behavior on different speakers how multiple announcements in quick successions are handled.
 
