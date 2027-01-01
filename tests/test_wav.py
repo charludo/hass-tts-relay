@@ -3,9 +3,7 @@
 
 import pytest
 from conftest import BASE_URL, FakeSonos, setup_relay
-from homeassistant.components import tts
 from homeassistant.helpers import issue_registry as ir
-from test_relay import satellite_entity
 from test_silence import (  # noqa: F401 - hass and tone_tts_integration are fixtures
     SAT,
     SPEAKER,
@@ -129,47 +127,3 @@ async def test_wav_announcements_reach_sonos_with_a_streaming_header(hass, playe
     audio = (await fetch(hass, url))[1]
     assert audio[4:8] == audio[40:44] == b"\xff" * 4
     assert (await decode(audio))[1] > 10000
-
-
-def satellite(hass, options=None):
-    entity = satellite_entity(hass, SAT)
-    entity._attr_tts_options = options
-    return entity
-
-
-@pytest.mark.parametrize("named", [None, {"preferred_format": "flac"}], ids=["no format", "flac"])
-async def test_sonos_replies_come_from_home_assistant_as_wav(hass, players, named):
-    players.sonos[SPEAKER] = FakeSonos()
-    relay = await setup_relay(hass, players, [ROUTE])
-    options = satellite(hass, named).tts_options
-    assert options == {"preferred_format": "wav"}
-
-    stream = tts.async_create_stream(hass, "tone_tts", "en", options)
-    stream.async_set_message("x" * 20)
-    await start(hass, relay, stream)
-    assert stream.extension == "wav"
-    assert players.urls()[-1] == f"{BASE_URL}/api/tts_relay/wav/{stream.token}.wav"
-    audio = (await fetch(hass, players.urls()[-1]))[1]
-    assert audio[:4] == b"RIFF"
-    assert audio == await read(stream)
-    assert (await decode(audio))[0] == pytest.approx(2.0, abs=0.1)
-    assert format_issue(hass) is None
-
-
-async def test_a_format_the_satellite_names_gives_way_to_wav_on_sonos(hass, players):
-    players.sonos[SPEAKER] = FakeSonos()
-    await setup_relay(hass, players, [ROUTE])
-    named = {"preferred_format": "flac", "preferred_sample_rate": 48000, "voice": "eve"}
-    assert satellite(hass, named).tts_options == {**named, "preferred_format": "wav"}
-
-
-@pytest.mark.parametrize("sonos", [False, True], ids=["not a Sonos", "satellite without a route"])
-async def test_options_stay_as_they_were_without_a_sonos_route(hass, players, sonos):
-    routes = [ROUTE]
-    if sonos:
-        players.sonos["media_player.kitchen"] = FakeSonos()
-        routes = [{**routes[0], "satellites": ["assist_satellite.other"]}]
-    await setup_relay(hass, players, routes)
-    assert satellite(hass).tts_options is None
-    named = {"preferred_format": "flac", "voice": "eve"}
-    assert satellite(hass, named).tts_options == named

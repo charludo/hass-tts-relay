@@ -804,7 +804,6 @@ def install() -> None:
     _wrap_announcements()
     _wrap_reply_finished()
     _wrap_conversation_starts()
-    _wrap_tts_options()
     volume.install()
 
 
@@ -874,24 +873,6 @@ def _wrap_reply_finished() -> None:
 
     reply_finished._tts_relay = True  # type: ignore[attr-defined]
     AssistSatelliteEntity.tts_response_finished = reply_finished
-
-
-def _wrap_tts_options() -> None:
-    original = AssistSatelliteEntity.tts_options
-    if getattr(original.fget, "_tts_relay", False):
-        return
-
-    @wraps(original.fget)
-    def tts_options(self) -> dict[str, Any] | None:
-        options = original.fget(self)
-        relay = _relay_for(self)
-        route = relay.route_for(self.entity_id) if relay is not None else None
-        if route is None or not relay.has_sonos(route):
-            return options
-        return sonos.wav_options(options)
-
-    tts_options._tts_relay = True  # type: ignore[attr-defined]
-    AssistSatelliteEntity.tts_options = property(tts_options)
 
 
 def _wrap_conversation_starts() -> None:
